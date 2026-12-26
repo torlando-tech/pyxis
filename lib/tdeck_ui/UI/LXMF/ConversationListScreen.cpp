@@ -13,7 +13,7 @@
 #include "../LVGL/LVGLInit.h"
 #include "../LVGL/LVGLLock.h"
 #include <WiFi.h>
-#include <MsgPack.h>
+#include "BoundedMsgPack.h"
 #include <TinyGPSPlus.h>
 
 // SX1262Interface owns the last-RX RSSI/SNR snapshot that the top-bar
@@ -1155,47 +1155,8 @@ String ConversationListScreen::truncate_hash(const Bytes& hash) {
 }
 
 String ConversationListScreen::parse_display_name(const Bytes& app_data) {
-    if (app_data.size() == 0) {
-        return String();
-    }
-
-    uint8_t first_byte = app_data.data()[0];
-
-    // Check for msgpack array format (LXMF 0.5.0+)
-    // fixarray: 0x90-0x9f (array with 0-15 elements)
-    // array16: 0xdc
-    if ((first_byte >= 0x90 && first_byte <= 0x9f) || first_byte == 0xdc) {
-        // Msgpack encoded: [display_name, stamp_cost, ...]
-        MsgPack::Unpacker unpacker;
-        unpacker.feed(app_data.data(), app_data.size());
-
-        // Get array size
-        MsgPack::arr_size_t arr_size;
-        if (!unpacker.deserialize(arr_size)) {
-            return String();
-        }
-
-        if (arr_size.size() < 1) {
-            return String();
-        }
-
-        // First element is display_name (can be nil or bytes)
-        if (unpacker.isNil()) {
-            unpacker.unpackNil();
-            return String();
-        }
-
-        MsgPack::bin_t<uint8_t> name_bin;
-        if (unpacker.deserialize(name_bin)) {
-            // Convert bytes to string
-            return String((const char*)name_bin.data(), name_bin.size());
-        }
-
-        return String();
-    } else {
-        // Original format: raw UTF-8 string
-        return String(app_data.toString().c_str());
-    }
+    const auto name = PyxisWire::displayName(app_data.data(), app_data.size());
+    return String(name.data, name.size);
 }
 
 } // namespace LXMF

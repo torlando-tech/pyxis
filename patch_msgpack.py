@@ -49,3 +49,50 @@ apply_patch(
     "    class Unpacker {\n    public:  // patched by pyxis (microLXMF needs indices/raw_data)\n        uint8_t* raw_data",
     "Unpacker.h: expose indices/raw_data as public",
 )
+
+# The upstream feed loop grows its index forever on a zero-width token.
+# Header length reads also assume complete input. Validate before allocating,
+# including for the non-UI parsers in microLXMF and microReticulum.
+from pathlib import Path
+
+base = Path(MSGPACK_BASE)
+scanner = Path(env["PROJECT_DIR"]) / "lib/tdeck_ui/UI/LXMF/BoundedMsgPack.h"
+local = base / scanner.name
+if not local.exists() or local.read_bytes() != scanner.read_bytes():
+    local.write_bytes(scanner.read_bytes())
+
+path = base / "Unpacker.h"
+source = path.read_text()
+start = source.index("        bool feed(const uint8_t* data, const size_t size) {")
+end = source.index("        template <typename First, typename... Rest>", start)
+bounded = """        bool feed(const uint8_t* data, const size_t size) {
+            clear();
+            const size_t count = PyxisWire::count(data, size);
+            if (!count) return false;
+            try {
+                indices.reserve(count);
+                for (size_t pos = 0; pos < size;) {
+                    PyxisWire::Token token;
+                    if (!PyxisWire::token(data + pos, size - pos, token)) {
+                        clear();
+                        return false;
+                    }
+                    indices.emplace_back(pos);
+                    pos += token.span;
+                }
+            } catch (const std::bad_alloc&) {
+                clear();
+                return false;
+            }
+            raw_data = const_cast<uint8_t*>(data);
+            b_size_matched = true;
+            return true;
+        }
+
+"""
+if source[start:end] != bounded:
+    if "i += getElementSize(indices.size() - 1)" not in source[start:end]:
+        raise RuntimeError("Review MsgPack feed implementation after dependency change")
+    source = source[:start] + bounded + source[end:]
+    source = source.replace('#include "Types.h"', '#include "Types.h"\n#include "BoundedMsgPack.h"\n#include <new>', 1)
+    path.write_text(source)

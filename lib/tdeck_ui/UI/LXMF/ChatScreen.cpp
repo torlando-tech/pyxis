@@ -11,7 +11,7 @@
 #include "../LVGL/LVGLInit.h"
 #include "../LVGL/LVGLLock.h"
 #include "../Clipboard.h"
-#include <MsgPack.h>
+#include "BoundedMsgPack.h"
 
 using namespace RNS;
 
@@ -844,46 +844,8 @@ void ChatScreen::build_status_text(char* buf, size_t buf_size, const char* times
 }
 
 String ChatScreen::parse_display_name(const Bytes& app_data) {
-    if (app_data.size() == 0) {
-        return String();
-    }
-
-    // Check first byte to determine format
-    uint8_t first_byte = app_data.data()[0];
-
-    // Msgpack fixarray (0x90-0x9f) or array16 (0xdc) indicates LXMF 0.5.0+ format
-    if ((first_byte >= 0x90 && first_byte <= 0x9f) || first_byte == 0xdc) {
-        // Msgpack encoded: [display_name, stamp_cost]
-        MsgPack::Unpacker unpacker;
-        unpacker.feed(app_data.data(), app_data.size());
-
-        // Read array header
-        MsgPack::arr_size_t arr_size;
-        if (!unpacker.deserialize(arr_size)) {
-            return String();
-        }
-
-        if (arr_size.size() < 1) {
-            return String();
-        }
-
-        // First element is display_name (can be nil or bytes)
-        if (unpacker.isNil()) {
-            unpacker.unpackNil();
-            return String();
-        }
-
-        // Try to read as binary (bytes)
-        MsgPack::bin_t<uint8_t> name_bin;
-        if (unpacker.deserialize(name_bin)) {
-            return String((const char*)name_bin.data(), name_bin.size());
-        }
-
-        return String();
-    } else {
-        // Legacy format: raw UTF-8 bytes
-        return String(app_data.toString().c_str());
-    }
+    const auto name = PyxisWire::displayName(app_data.data(), app_data.size());
+    return String(name.data, name.size);
 }
 
 void ChatScreen::on_message_long_pressed(lv_event_t* event) {

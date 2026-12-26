@@ -191,3 +191,11 @@ def test_failed_littlefs_mount_enters_stable_recovery_mode_before_reticulum():
     assert recovery_branch.index("configure_loop_watchdog();") < recovery_branch.index("enter_storage_recovery_mode();")
     assert "if (storage_recovery_mode)" in loop
     assert loop.index("if (storage_recovery_mode)") < loop.index("reticulum->loop();")
+
+
+def test_all_display_name_paths_use_the_bounded_reader():
+    for screen in ("AnnounceListScreen", "ConversationListScreen", "ChatScreen"):
+        source = (CHAT_SCREEN.parent / (screen + ".cpp")).read_text()
+        body = source.split(f"{screen}::parse_display_name(", 1)[1].split("\n}", 1)[0]
+        assert "PyxisWire::displayName(app_data.data(), app_data.size())" in body
+        assert "Unpacker" not in body
