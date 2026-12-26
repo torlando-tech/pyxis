@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: torlando-tech/microReticulum
-          ref: 0487775e68417eb20e449b5f3d2e50ac723c9590
+          ref: 9dd3fa664792d23d6941985edc70aea05b77dcbc
           path: .ci/microReticulum
 
       - name: Set up Python

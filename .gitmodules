@@ -1,10 +1,8 @@
 [submodule "deps/microReticulum"]
 	path = deps/microReticulum
 	url = https://github.com/torlando-tech/microReticulum.git
-	branch = pyxis-fixes-on-0.3.0
-	# torlando-tech/microReticulum's pyxis-fixes-on-0.3.0 = upstream
-	# attermann/microReticulum @ 0.3.0 + a small focused commit series of
-	# interop fixes (PKCS7 spec-correct padding, HMAC double-update,
-	# X25519 RFC 7748 scalar clamping). Each commit is upstream-PR-ready;
-	# the branch will roll forward as new fixes are surfaced and fold
-	# back into upstream once the PRs land.
+	branch = fix/outbound-jobs-reentrancy
+	# torlando-tech/microReticulum's fix/outbound-jobs-reentrancy is the 0.4.x
+	# track pyxis builds against (same commit as platformio.ini's lib_deps pin).
+	# The CI native17 host-test job builds this submodule; it carries the
+	# <stdint.h> fix in Utilities/Memory.h so native GCC builds compile.
