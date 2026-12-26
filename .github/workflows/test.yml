@@ -16,6 +16,15 @@ jobs:
         with:
           submodules: recursive
 
+      # Pin Node for the map-installer JS contract test. Node >= 24.5 exposes
+      # navigator.locks (Web Locks), which the headless installer path does
+      # not expect; ubuntu-26.04 runners default to Node 24 and broke the
+      # suite. Node 22 is the validated environment (matches local dev).
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Checkout pinned microReticulum reference
         uses: actions/checkout@v4
         with:
