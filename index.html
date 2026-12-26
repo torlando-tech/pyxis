@@ -49,6 +49,8 @@ esptool.py --chip esp32s3 write_flash 0x0 pyxis-&lt;tag&gt;-merged.bin
 <p><strong>Merged binaries are for first install / provisioning.</strong> Flashing one overwrites every flash region, including NVS (settings, identity) and the LittleFS partition (messages, paths, maps). To update an existing device without losing data, flash <code>firmware.bin</code> to <code>0x10000</code> only, or use the Columba-compatible <code>pyxis-&lt;tag&gt;.pyxis.zip</code> update package.</p>
 <h2>Why "Pyxis"</h2>
 <p>Pyxis, latin for "compass," is a <a href="https://en.wikipedia.org/wiki/Pyxis">constellation</a> in the southern sky depicting a mariner's compass. Small but essential, the compass ensures every message finds its destination - even when the path is uncertain. </p>
+<h2>License</h2>
+<p>GPLv3 except for the LXST port; there was a mistake regarding LXST's license that is being sorted out with Mark Qvist. </p>
 <div class="nav">
   <a href="flasher/">Web Flasher</a>
   <a href="https://github.com/torlando-tech/pyxis">GitHub</a>
