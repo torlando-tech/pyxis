@@ -114,6 +114,43 @@ public:
                    std::uint32_t page_generation, ImagePolicy policy,
                    bool loopback, std::uint32_t rtt_ms, std::uint32_t edr_bps);
 
+    // Re-admit images after a dynamic partial refresh replaced the page's
+    // image records (reference: Browser.update_images rescans page_images
+    // every second and loads anything not yet updated, so images that enter
+    // a refreshed region are picked up by the same sequential updater).
+    //
+    // Per-image state is keyed by (image_index, cache_key):
+    //  - unchanged (index, url): the existing state is preserved verbatim
+    //    (LOADED stays loaded, FAILED stays terminal, PENDING/REQUESTING
+    //    stay in their queue position) — no refetch of identical images;
+    //  - same index, different url (in-place region replacement): treated
+    //    as a new image and re-admitted under the policy gate;
+    //  - new index: admitted under the policy gate;
+    //  - index no longer present (region shrank): entry dropped.
+    //
+    // Returns false when an in-flight REQUESTING entry was dropped or its
+    // url changed: the caller MUST release the outstanding request (the
+    // single-slot mailbox cannot carry a second request while the orphaned
+    // one is unreleased). Returns true when the in-flight entry survived
+    // unchanged or nothing was in flight.
+    //
+    // On allocation failure the previous configuration is retained intact
+    // and true is returned: nothing was orphaned, an outstanding receipt
+    // (if any) stays valid, and the next refresh retries the rebuild.
+    //
+    // Preserved LOADED state records fetch completion, not decoded-pixel
+    // residency: the screen's bounded LRU store (MAX_DECODED_IMAGE_SLOTS)
+    // may evict the pixels of a preserved image, which then draws as its
+    // placeholder. Refetching on eviction would re-download images on
+    // every refresh of a page with more images than slots (churn on
+    // constrained links), so the placeholder stands until the record url
+    // changes or the page reloads — the same budget behavior as a
+    // full-page configure with more images than slots.
+    bool reconfigure(std::size_t image_count, const ImageLoadEntry* entries,
+                     const std::string& resolved_destination,
+                     std::uint32_t page_generation, ImagePolicy policy,
+                     bool loopback, std::uint32_t rtt_ms, std::uint32_t edr_bps);
+
     // Advance the sequential loader. Exactly one entry may be REQUESTING.
     // Returns the action for the transport: SEND_REQUEST for the active
     // entry (whose path is active_path() / active_destination()) or NONE.
