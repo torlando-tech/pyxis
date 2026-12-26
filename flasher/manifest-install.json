@@ -1,6 +1,6 @@
 {
   "name": "Pyxis T-Deck",
-  "version": "dev-5181fdd",
+  "version": "dev-51d84e6",
   "new_install_prompt_erase": false,
   "builds": [
     {
