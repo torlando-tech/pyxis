@@ -45,7 +45,7 @@ EXCLUDED_SYMBOLS = (
     "MapTileHttpArduino::",
 )
 PINNED_DEPENDENCIES = {
-    "microReticulum": "0487775e68417eb20e449b5f3d2e50ac723c9590",
+    "microReticulum": "9dd3fa664792d23d6941985edc70aea05b77dcbc",
     "microLXMF": "82d2e54d721d9e4ce3ffc0049d9996aa5632390a",
     "microStore": "2762f7606800ffb23f4a593947d4f58e259cda7a",
 }
