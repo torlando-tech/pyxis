@@ -169,7 +169,13 @@ bool ImageLoader::reconfigure(std::size_t image_count, const ImageLoadEntry* ent
     } catch (const std::bad_alloc&) {
         // Leave the previous configuration intact on allocation failure:
         // the page keeps whatever loader state it had (best-effort).
-        return false;
+        // Nothing was orphaned and an outstanding receipt (if any) stays
+        // valid, so report no-orphan (true). Returning false here would
+        // make the caller release the receipt of a still-valid in-flight
+        // request, stranding its REQUESTING entry: poll() never advances
+        // past a REQUESTING entry, so no later image would ever be
+        // fetched. The next refresh retries the rebuild.
+        return true;
     }
 }
 

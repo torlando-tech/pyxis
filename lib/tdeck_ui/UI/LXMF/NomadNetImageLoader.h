@@ -133,6 +133,19 @@ public:
     // single-slot mailbox cannot carry a second request while the orphaned
     // one is unreleased). Returns true when the in-flight entry survived
     // unchanged or nothing was in flight.
+    //
+    // On allocation failure the previous configuration is retained intact
+    // and true is returned: nothing was orphaned, an outstanding receipt
+    // (if any) stays valid, and the next refresh retries the rebuild.
+    //
+    // Preserved LOADED state records fetch completion, not decoded-pixel
+    // residency: the screen's bounded LRU store (MAX_DECODED_IMAGE_SLOTS)
+    // may evict the pixels of a preserved image, which then draws as its
+    // placeholder. Refetching on eviction would re-download images on
+    // every refresh of a page with more images than slots (churn on
+    // constrained links), so the placeholder stands until the record url
+    // changes or the page reloads — the same budget behavior as a
+    // full-page configure with more images than slots.
     bool reconfigure(std::size_t image_count, const ImageLoadEntry* entries,
                      const std::string& resolved_destination,
                      std::uint32_t page_generation, ImagePolicy policy,
