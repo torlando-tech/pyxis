@@ -308,6 +308,7 @@ void ChatScreen::prepare_conversation() {
         }
         MessageItem item;
         item.message_hash = all_hashes[i];
+        item.history_index = i;
         Pyxis::Chat::ChatPreview preview;
         Pyxis::Chat::makeChatPreview(
             reinterpret_cast<const uint8_t*>(meta.content.data()), meta.content.size(), preview);
@@ -461,6 +462,7 @@ void ChatScreen::tick_background_fill() {
 // 5s guard), and only the row insertion takes a brief lock.
 void ChatScreen::load_more_messages(size_t batch) {
     std::vector<Bytes> hashes;
+    std::vector<size_t> hash_indices;
     RNS::Bytes peer_hash;
     ::LXMF::MessageStore* store = nullptr;
     uint32_t generation = 0;
@@ -496,6 +498,7 @@ void ChatScreen::load_more_messages(size_t batch) {
             // Newer pages are read oldest-to-newest so append preserves order.
             for (size_t i = _window.end(); i < new_end_idx; ++i) {
                 hashes.push_back(_all_message_hashes[i]);
+                hash_indices.push_back(i);
             }
         } else {
             if (_window.start() < load_count) {
@@ -505,7 +508,9 @@ void ChatScreen::load_more_messages(size_t batch) {
             // Older pages are read newest-first; each prepend reverses them
             // into the same oldest-to-newest order as the existing window.
             for (size_t n = 0; n < load_count; ++n) {
-                hashes.push_back(_all_message_hashes[_window.start() - 1 - n]);
+                const size_t index = _window.start() - 1 - n;
+                hashes.push_back(_all_message_hashes[index]);
+                hash_indices.push_back(index);
             }
         }
 
@@ -515,13 +520,15 @@ void ChatScreen::load_more_messages(size_t batch) {
     // ── metadata I/O, off the LVGL lock ─────────────────────────────────
     std::vector<MessageItem> items;
     items.reserve(hashes.size());
-    for (const auto& msg_hash : hashes) {
+    for (size_t n = 0; n < hashes.size(); ++n) {
+        const auto& msg_hash = hashes[n];
         ::LXMF::MessageStore::MessageMetadata meta = store->load_message_metadata(msg_hash);
         if (!meta.valid) {
             continue;
         }
         MessageItem item;
         item.message_hash = msg_hash;
+        item.history_index = hash_indices[n];
         Pyxis::Chat::ChatPreview preview;
         Pyxis::Chat::makeChatPreview(
             reinterpret_cast<const uint8_t*>(meta.content.data()), meta.content.size(), preview);
@@ -544,21 +551,31 @@ void ChatScreen::load_more_messages(size_t batch) {
         return;
     }
 
+    // lv_obj_get_content_height() is the viewport's inner height, not the
+    // scrollable content extent. Anchor a surviving row instead: its content
+    // y-coordinate changes by exactly the insertion/eviction displacement.
+    lv_obj_update_layout(_message_list);
     const lv_coord_t old_scroll_y = lv_obj_get_scroll_y(_message_list);
-    const lv_coord_t old_content_height = lv_obj_get_content_height(_message_list);
-    lv_coord_t removed_height = 0;
-    const lv_coord_t row_gap = lv_obj_get_style_pad_row(_message_list, LV_PART_MAIN);
+    lv_obj_t* anchor_row = nullptr;
+    RNS::Bytes anchor_hash;
+    lv_coord_t anchor_y = 0;
+    if (!_window.messages().empty()) {
+        anchor_hash = reverse ? _window.messages().back().message_hash
+                              : _window.messages().front().message_hash;
+        _window.find_row(anchor_hash, anchor_row);
+        if (anchor_row) {
+            anchor_y = lv_obj_get_y(anchor_row);
+        }
+    }
+
     if (reverse) {
         for (const auto& item : items) {
             lv_obj_t* row = create_message_bubble(item);
             lv_obj_t* evicted_row = nullptr;
             if (_window.push_back(item, row, &evicted_row) && evicted_row) {
-                removed_height += lv_obj_get_height(evicted_row) + row_gap;
                 lv_obj_del(evicted_row);
             }
         }
-        // Invalid entries still advance the history boundary, as they do for
-        // older pages; only rendered rows are bounded.
         _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
     } else {
         for (const auto& item : items) {
@@ -566,7 +583,6 @@ void ChatScreen::load_more_messages(size_t batch) {
             lv_obj_move_to_index(row, 0);
             lv_obj_t* evicted_row = nullptr;
             if (_window.push_front(item, row, &evicted_row) && evicted_row) {
-                removed_height += lv_obj_get_height(evicted_row) + row_gap;
                 lv_obj_del(evicted_row);
             }
         }
@@ -576,24 +592,16 @@ void ChatScreen::load_more_messages(size_t batch) {
     _loading_more = false;
     lv_obj_update_layout(_message_list);
     if (!_keep_bottom_during_background_fill.load()) {
-        if (reverse) {
-            // Appending at the bottom does not move an older viewport. If the
-            // oldest row was evicted, compensate for that top-side removal.
-            lv_coord_t restored = old_scroll_y - removed_height;
+        lv_obj_t* current_anchor = nullptr;
+        if (anchor_row && _window.find_row(anchor_hash, current_anchor) &&
+            current_anchor == anchor_row) {
+            lv_coord_t restored = old_scroll_y + (lv_obj_get_y(anchor_row) - anchor_y);
             if (restored < 0) {
                 restored = 0;
             }
             lv_obj_scroll_to_y(_message_list, restored, LV_ANIM_OFF);
-        } else {
-            // Prepending shifts the existing content down by the inserted height.
-            // Add that height (not merely the net content-height delta, which also
-            // includes newest-row eviction) to keep the same message in view.
-            const lv_coord_t new_content_height = lv_obj_get_content_height(_message_list);
-            lv_coord_t inserted_height = new_content_height - old_content_height + removed_height;
-            if (inserted_height < 0) {
-                inserted_height = 0;
-            }
-            lv_obj_scroll_to_y(_message_list, old_scroll_y + inserted_height, LV_ANIM_OFF);
+        } else if (anchor_row) {
+            lv_obj_scroll_to_y(_message_list, old_scroll_y, LV_ANIM_OFF);
         }
     }
     {
@@ -618,11 +626,8 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         return;
     }
 
-    const lv_coord_t scroll_y = lv_obj_get_scroll_y(screen->_message_list);
-    const lv_coord_t content_height = lv_obj_get_content_height(screen->_message_list);
-    const lv_coord_t viewport_height = lv_obj_get_height(screen->_message_list);
-    const bool at_top = scroll_y <= 5;
-    const bool at_bottom = scroll_y + viewport_height >= content_height - 5;
+    const bool at_top = lv_obj_get_scroll_top(screen->_message_list) <= 5;
+    const bool at_bottom = lv_obj_get_scroll_bottom(screen->_message_list) <= 5;
 
     if (at_top && screen->_window.start() > 0) {
         // Near the top: stream older messages incrementally on the main loop.
@@ -752,11 +757,21 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     item.outgoing = outgoing;
     item.delivered = false;
     item.failed = false;
+    item.history_index = _all_message_hashes.size();
 
+    lv_obj_update_layout(_message_list);
     const lv_coord_t old_scroll_y = lv_obj_get_scroll_y(_message_list);
-    const lv_coord_t content_height = lv_obj_get_content_height(_message_list);
-    const lv_coord_t viewport_height = lv_obj_get_height(_message_list);
-    const bool was_at_bottom = old_scroll_y + viewport_height >= content_height - 5;
+    const bool was_at_bottom = lv_obj_get_scroll_bottom(_message_list) <= 5;
+    lv_obj_t* anchor_row = nullptr;
+    RNS::Bytes anchor_hash;
+    lv_coord_t anchor_y = 0;
+    if (!_window.messages().empty()) {
+        anchor_hash = _window.messages().back().message_hash;
+        _window.find_row(anchor_hash, anchor_row);
+        if (anchor_row) {
+            anchor_y = lv_obj_get_y(anchor_row);
+        }
+    }
 
     // A live arrival makes any in-flight page stale: its captured hash range
     // and generation predate the new history entry. Let the stale commit clear
@@ -781,23 +796,25 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
 
     lv_obj_t* row = create_message_bubble(item);
     lv_obj_t* evicted_row = nullptr;
-    lv_coord_t removed_height = 0;
     if (_window.push_back(item, row, &evicted_row) && evicted_row) {
-        removed_height = lv_obj_get_height(evicted_row) +
-                         lv_obj_get_style_pad_row(_message_list, LV_PART_MAIN);
         lv_obj_del(evicted_row);
     }
 
     lv_obj_update_layout(_message_list);
     if (was_at_bottom || _keep_bottom_during_background_fill.load()) {
         scroll_to_bottom();
-    } else if (removed_height > 0) {
-        // Removing the oldest row shifts the remaining content upward.
-        lv_coord_t restored = old_scroll_y - removed_height;
-        if (restored < 0) {
-            restored = 0;
+    } else {
+        lv_obj_t* current_anchor = nullptr;
+        if (anchor_row && _window.find_row(anchor_hash, current_anchor) &&
+            current_anchor == anchor_row) {
+            lv_coord_t restored = old_scroll_y + (lv_obj_get_y(anchor_row) - anchor_y);
+            if (restored < 0) {
+                restored = 0;
+            }
+            lv_obj_scroll_to_y(_message_list, restored, LV_ANIM_OFF);
+        } else if (anchor_row) {
+            lv_obj_scroll_to_y(_message_list, old_scroll_y, LV_ANIM_OFF);
         }
-        lv_obj_scroll_to_y(_message_list, restored, LV_ANIM_OFF);
     }
 }
 

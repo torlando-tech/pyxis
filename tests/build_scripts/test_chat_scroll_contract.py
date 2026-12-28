@@ -73,8 +73,12 @@ def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     assert "ChatWindow<MessageItem, lv_obj_t*> _window" in header
     assert "_window.push_front" in load
     assert "_window.push_back" in load
-    assert "lv_obj_get_content_height" in load
-    assert "inserted_height" in load
+    assert "lv_obj_get_scroll_bottom" in add
+    assert "lv_obj_get_scroll_bottom" in on_scroll
+    assert "lv_obj_get_y" in load
+    assert "anchor_row" in load
+    assert "lv_obj_get_content_height(_message_list)" not in load
+    assert "lv_obj_get_content_height(_message_list)" not in add
     assert "_bg_fill_reverse.store(true)" in on_scroll
     assert "_all_message_hashes.push_back" in add
     assert "_window.history_appended" in add

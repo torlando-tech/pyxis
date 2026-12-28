@@ -49,6 +49,7 @@ public:
      */
     struct MessageItem {
         RNS::Bytes message_hash;
+        size_t history_index;  // Position in _all_message_hashes, including gaps.
         String content;  // Bounded preview; full text remains in MessageStore.
         char timestamp_str[16];  // "12:34 PM" format - fixed buffer to avoid fragmentation
         bool outgoing;      // true if sent by us

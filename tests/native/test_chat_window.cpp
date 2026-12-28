@@ -13,6 +13,7 @@ using Pyxis::Chat::ChatWindow;
 
 struct Item {
     std::size_t message_hash;
+    std::size_t history_index;
     bool delivered;
 };
 
@@ -35,8 +36,12 @@ struct Harness {
     std::vector<Item> stored;
     Window window{50};
     std::set<int> live_rows;
+    std::set<std::size_t> skipped;
 
     void pushBack(const Item& item) {
+        if (skipped.count(item.history_index)) {
+            return;
+        }
         const int row = static_cast<int>(item.message_hash + 1);
         int evicted = -1;
         window.push_back(item, row, &evicted);
@@ -47,6 +52,9 @@ struct Harness {
     }
 
     void pushFront(const Item& item) {
+        if (skipped.count(item.history_index)) {
+            return;
+        }
         const int row = static_cast<int>(item.message_hash + 1);
         int evicted = -1;
         window.push_front(item, row, &evicted);
@@ -59,7 +67,7 @@ struct Harness {
     explicit Harness(std::size_t count = 100) {
         stored.reserve(count + 10);
         for (std::size_t i = 0; i < count; ++i) {
-            stored.push_back(Item{i, false});
+            stored.push_back(Item{i, i, false});
         }
         resetNewest();
     }
@@ -102,7 +110,8 @@ struct Harness {
     }
 
     bool liveArrival() {
-        Item item{stored.size(), false};
+        const std::size_t index = stored.size();
+        Item item{index, index, false};
         stored.push_back(item);
         const bool was_newest = window.history_appended();
         if (was_newest) {
@@ -202,6 +211,36 @@ void liveArrivalDuringPagingStaysBounded() {
     CHECK(harness.stored.size() == 102);
 }
 
+void skippedMetadataPreservesReadableHistory() {
+    beginTest();
+    Harness harness;
+    harness.window.clear();
+    harness.live_rows.clear();
+    harness.skipped.insert(98);
+    harness.window.reset(100, 51);
+    for (std::size_t i = 49; i < 100; ++i) {
+        harness.pushBack(harness.stored[i]);
+    }
+    harness.window.set_range(49, 100, 100);
+    harness.checkCounts();
+    CHECK(harness.window.size() == 50);
+
+    CHECK(harness.olderPage(2));
+    CHECK(harness.window.start() == 47);
+    CHECK(harness.window.end() == 97);
+    harness.checkCounts();
+
+    CHECK(harness.newerPage(3));
+    harness.checkCounts();
+    CHECK(harness.window.start() == 49);
+    CHECK(harness.window.end() == 100);
+    int row = -1;
+    CHECK(harness.window.find_row(97, row));
+    CHECK(!harness.window.find_row(98, row));
+    CHECK(harness.window.find_row(99, row));
+    CHECK(harness.stored.size() == 100);
+}
+
 void peerSwitchAndStatusLookup() {
     beginTest();
     Harness harness;
@@ -218,9 +257,10 @@ void peerSwitchAndStatusLookup() {
     }
     CHECK(harness.window.find_row(90, row));
 
-    harness.stored.assign(100, Item{0, false});
+    harness.stored.assign(100, Item{0, 0, false});
     for (std::size_t i = 0; i < harness.stored.size(); ++i) {
         harness.stored[i].message_hash = i + 1000;
+        harness.stored[i].history_index = i;
     }
     harness.window.clear();
     harness.live_rows.clear();
@@ -237,6 +277,7 @@ void peerSwitchAndStatusLookup() {
 int main() {
     repeatedOlderPagesAndReturnToNewest();
     liveArrivalDuringPagingStaysBounded();
+    skippedMetadataPreservesReadableHistory();
     peerSwitchAndStatusLookup();
     std::cout << "chat window: " << tests_run << " tests passed, 0 failed\n";
     return 0;

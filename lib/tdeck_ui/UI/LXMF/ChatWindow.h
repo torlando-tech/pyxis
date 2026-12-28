@@ -88,10 +88,11 @@ public:
             } else if (evicted_row) {
                 *evicted_row = Row{};
             }
+            const size_t evicted_index = _messages.back().history_index;
             _messages.pop_back();
-            if (_end > _start) {
-                --_end;
-            }
+            // The next newer page must start at the actual removed row, not
+            // merely one slot back; intervening metadata may be missing.
+            _end = evicted_index;
         }
         _messages.push_front(item);
         _rows[item.message_hash] = row;
@@ -114,10 +115,10 @@ public:
             } else if (evicted_row) {
                 *evicted_row = Row{};
             }
+            const size_t evicted_index = _messages.front().history_index;
             _messages.pop_front();
-            if (_end > _start) {
-                ++_start;
-            }
+            // Keep the boundary immediately after the actual removed row.
+            _start = evicted_index + 1;
         }
         _messages.push_back(item);
         _rows[item.message_hash] = row;
