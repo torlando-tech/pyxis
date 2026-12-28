@@ -11,9 +11,10 @@ permissions:
   pages: write
   id-token: write
 
-# Do not let an older main/tag run publish after a newer one.
+# Serialize main runs; give every tag/other run its own group so pending
+# tag publications are not replaced by later runs.
 concurrency:
-  group: firmware-publication
+  group: firmware-publication-${{ (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.head_branch == 'refs/heads/main') && 'main' || github.event.workflow_run.id }}
   cancel-in-progress: false
 
 jobs:
