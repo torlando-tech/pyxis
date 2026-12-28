@@ -2196,7 +2196,8 @@ static TestMemorySample test_memory_sample() {
 
 // Sent messages retain metadata only; T:STATE remains a bounded lookup.
 struct TestSentEntry {
-    char hash[33];
+    // LXMF message hashes are 32 bytes (64 hex characters plus NUL).
+    char hash[65];
     TestPayloadRecord payload;
     LXMF::Type::Message::State state;
     bool in_use;
