@@ -25,7 +25,7 @@ These are architecture contracts, not optional style preferences:
 - **Message policy:** preserve signature filtering ([inbound signature drop](build_scripts/test_inbound_signature_drop.py)) and telemetry-only handling ([location policy integration](build_scripts/test_location_message_policy_integration.py)). Mixed text and telemetry must not be conflated with telemetry-only messages.
 - **Persistence and history:** durable save must complete before chat display, and the existing chat/NomadNet history format must remain unchanged. See [persistence contracts](build_scripts/test_message_persistence_contract.py) and [NomadNet history](../lib/tdeck_ui/UI/LXMF/NomadNetHistory.h).
 - **Release safety:** test hooks and private test endpoints remain excluded from release builds. See [release contract](build_scripts/test_release_build_contract.py) and [environment isolation](build_scripts/test_tdeck_environment_isolation.py).
-- **Immutable firmware pins:** never track a moving `master` (or another branch) in firmware `lib_deps`. Use full commit SHAs in `platformio.ini`; update pins deliberately and validate the resulting firmware on device.
+- **Immutable firmware pins:** never track a moving `master` (or another branch) in firmware `lib_deps`. Git dependencies must use full commit SHAs; registry dependencies must retain the exact version constraints recorded in `platformio.ini` (for example, `lvgl/lvgl@8.4.0`). Do not replace registry version pins with branch names or moving refs. Update pins deliberately and validate the resulting firmware on device.
 
 ## Generated and dependency-owned files
 

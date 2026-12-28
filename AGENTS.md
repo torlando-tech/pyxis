@@ -4,7 +4,7 @@ Read [tests/README.md](tests/README.md) first. It maps each subsystem to its sou
 
 ## Shared rules
 
-Follow the [shared invariants](tests/README.md#shared-invariants): the main loop owns router processing and store I/O; disk I/O stays outside the LVGL lock; preserve signature filtering, telemetry-only handling, durable save before chat display, history format, and release exclusion of test hooks. Firmware builds must use immutable dependency pins, never a moving `master`.
+Follow the [shared invariants](tests/README.md#shared-invariants): the main loop owns router processing and store I/O; disk I/O stays outside the LVGL lock; preserve signature filtering, telemetry-only handling, durable save before chat display, history format, and release exclusion of test hooks. Git dependencies must use full commit SHAs and registry dependencies must retain their recorded version constraints; never track a moving `master`.
 
 ## Generated files
 
