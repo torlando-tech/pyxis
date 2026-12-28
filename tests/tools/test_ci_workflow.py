@@ -49,6 +49,17 @@ def test_microlxmf_job_uses_platformio_pin_and_rejects_skips():
     )
     assert checkout["with"]["ref"] == pin
     assert checkout["with"]["path"] == ".ci/microLXMF"
+    microreticulum_pin = re.search(
+        r"https://github\.com/torlando-tech/microReticulum\.git#([0-9a-f]{40})",
+        platformio,
+    ).group(1)
+    microreticulum_checkout = next(
+        step
+        for step in JOBS["microlxmf-native"]["steps"]
+        if step.get("with", {}).get("repository") == "torlando-tech/microReticulum"
+    )
+    assert microreticulum_checkout["with"]["ref"] == microreticulum_pin
+    assert microreticulum_checkout["with"]["path"] == ".ci/microReticulum"
 
     verify = next(
         step
@@ -56,10 +67,18 @@ def test_microlxmf_job_uses_platformio_pin_and_rejects_skips():
         if step.get("name") == "Verify pinned source and bridge prerequisites"
     )
     assert verify["env"]["PYXIS_MICROLXMF_SRC"].endswith("/.ci/microLXMF")
+    assert verify["env"]["PYXIS_MICRORETICULUM_SRC"].endswith("/.ci/microReticulum")
     assert "conformance-bridge/CMakeLists.txt" in verify["run"]
     assert "src/LXMF/LXMessage.cpp" in verify["run"]
     assert "command -v \"$tool\"" in verify["run"]
 
+    run_step = next(
+        step
+        for step in JOBS["microlxmf-native"]["steps"]
+        if step.get("name") == "Run pinned microLXMF native test"
+    )
+    assert run_step["env"]["PYXIS_MICROLXMF_SRC"].endswith("/.ci/microLXMF")
+    assert run_step["env"]["PYXIS_MICRORETICULUM_SRC"].endswith("/.ci/microReticulum")
     run = _run_text("microlxmf-native")
     assert (
         "PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q -rs "
