@@ -39,10 +39,6 @@ FILE_PATTERNS = {
     AUDIT: re.compile(
         r"(?m)^[ \t]*\"microReticulum\"[ \t]*:[ \t]*\"([^\"]+)\""
     ),
-    WORKFLOW: re.compile(
-        r"(?m)^[ \t]*repository:[ \t]*torlando-tech/microReticulum[ \t]*\n"
-        r"[ \t]*ref:[ \t]*[\"']?([^\s\"'#]+)"
-    ),
     CMAKE: re.compile(
         r"(?m)^[ \t]*set[ \t]*\([ \t]*PYXIS_MANIFEST_MICRORETICULUM[ \t]+"
         r"\"([^\"]+)\"[ \t]*\)"
@@ -52,6 +48,28 @@ FILE_PATTERNS = {
         r"[\"']([^\"']+)[\"']"
     ),
 }
+
+FILE_LOCATIONS = (PLATFORMIO, AUDIT, WORKFLOW, CMAKE, RUN_FLOW)
+WORKFLOW_STEP = re.compile(r"(?m)^[ \t]*-[ \t]+name:")
+WORKFLOW_REPOSITORY = re.compile(
+    r"(?m)^[ \t]*repository:[ \t]*torlando-tech/microReticulum[ \t]*$"
+)
+WORKFLOW_REF = re.compile(
+    r"(?m)^[ \t]*ref:[ \t]*[\"']?([^\s\"'#]+)"
+)
+
+
+def _workflow_pins(text: str) -> list[str]:
+    """Read refs from complete checkout steps, independent of `with` key order."""
+
+    starts = list(WORKFLOW_STEP.finditer(text))
+    pins: list[str] = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        step = text[start.start() : end]
+        if WORKFLOW_REPOSITORY.search(step):
+            pins.extend(WORKFLOW_REF.findall(step))
+    return pins
 
 
 def _read_file_pins(root: Path, location: str, errors: list[str]) -> list[str]:
@@ -64,6 +82,8 @@ def _read_file_pins(root: Path, location: str, errors: list[str]) -> list[str]:
     except (OSError, UnicodeError) as error:
         errors.append(f"{location}: cannot read pin: {error}")
         return []
+    if location == WORKFLOW:
+        return _workflow_pins(text)
     return FILE_PATTERNS[location].findall(text)
 
 
@@ -145,7 +165,7 @@ def alignment_mismatches(
     errors = list(git_errors or [])
     pins = {
         location: _read_file_pins(root, location, errors)
-        for location in FILE_PATTERNS
+        for location in FILE_LOCATIONS
     }
     pins[GITLINK] = list(gitlink_pins)
     pins[SUBMODULE] = list(submodule_pins)
@@ -249,7 +269,7 @@ def test_drift_in_each_location_is_reported(tmp_path: Path, location: str):
     root = _fixture_root(tmp_path)
     gitlink = [OTHER_PIN if location == GITLINK else PIN]
     submodule = [OTHER_PIN if location == SUBMODULE else PIN]
-    if location in FILE_PATTERNS:
+    if location in FILE_LOCATIONS:
         _replace_pin(root, location, OTHER_PIN)
 
     mismatches = alignment_mismatches(
@@ -266,7 +286,7 @@ def test_missing_pin_in_each_location_is_reported(tmp_path: Path, location: str)
     root = _fixture_root(tmp_path)
     gitlink = [] if location == GITLINK else [PIN]
     submodule = [] if location == SUBMODULE else [PIN]
-    if location in FILE_PATTERNS:
+    if location in FILE_LOCATIONS:
         _replace_pin(root, location, "")
 
     mismatches = alignment_mismatches(
@@ -284,7 +304,7 @@ def test_duplicate_pin_in_each_location_is_reported(tmp_path: Path, location: st
     root = _fixture_root(tmp_path)
     gitlink = [PIN, PIN] if location == GITLINK else [PIN]
     submodule = [PIN, PIN] if location == SUBMODULE else [PIN]
-    if location in FILE_PATTERNS:
+    if location in FILE_LOCATIONS:
         _duplicate_pin(root, location)
 
     mismatches = alignment_mismatches(
@@ -295,6 +315,33 @@ def test_duplicate_pin_in_each_location_is_reported(tmp_path: Path, location: st
         location in message and "duplicate microReticulum pins" in message
         for message in mismatches
     ), mismatches
+
+
+def test_workflow_key_order_does_not_hide_duplicate_pins(tmp_path: Path):
+    root = _fixture_root(tmp_path)
+    workflow = root / WORKFLOW
+    workflow.write_text(
+        workflow.read_text().replace(
+            f"          repository: torlando-tech/microReticulum\n          ref: {PIN}\n"
+            "          path: .ci/microReticulum\n",
+            f"          ref: {PIN}\n          path: .ci/microReticulum\n"
+            "          repository: torlando-tech/microReticulum\n",
+        )
+    )
+    workflow.write_text(
+        workflow.read_text()
+        + "\n      - name: Reordered duplicate microReticulum reference\n"
+        + "        uses: actions/checkout@v4\n"
+        + "        with:\n"
+        + f"          ref: {OTHER_PIN}\n"
+        + "          path: .ci/microReticulum-duplicate\n"
+        + "          repository: torlando-tech/microReticulum\n"
+    )
+
+    mismatches = alignment_mismatches(root, [PIN], [PIN], expected_sha=PIN)
+
+    assert any(WORKFLOW in message and "duplicate" in message for message in mismatches)
+    assert any(WORKFLOW in message and OTHER_PIN in message for message in mismatches)
 
 
 def test_all_mismatches_are_returned_together(tmp_path: Path):
@@ -312,6 +359,9 @@ def test_all_mismatches_are_returned_together(tmp_path: Path):
 
 def test_recursive_checkout_dependency_alignment():
     """Run the real comparisons without fetching or contacting a remote."""
+
+    if not (ROOT / SUBMODULE_PATH / ".git").exists():
+        pytest.skip("recursive microReticulum submodule is not initialized")
 
     gitlink, gitlink_errors = _read_gitlink(ROOT)
     submodule, submodule_errors = _read_submodule(ROOT)
