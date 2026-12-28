@@ -37,8 +37,13 @@ int main() {
         "task=0 bytes ", "task=128 bytes ", "task=255 bytes ",
         "task=256 bytes ", "task=257 bytes ",
     };
+    const char* stored_values[] = {
+        "stack_bytes=0", "stack_bytes=128", "stack_bytes=255",
+        "stack_bytes=256", "stack_bytes=257",
+    };
     const bool warning_values[] = {true, true, true, false, false};
 
+    char stored[64];
     FakeStackApi api{raw_values, 5};
     for (std::size_t i = 0; i < 5; ++i) {
         const uint32_t sampled = RNS::Instrumentation::stackHighWaterMarkBytes(nullptr, api);
@@ -48,6 +53,10 @@ int main() {
         RNS::Instrumentation::formatStackTelemetry(formatted, sizeof(formatted), "task", sampled);
         expect(std::strcmp(formatted, formatted_values[i]) == 0,
                "formatted telemetry labels raw bytes");
+        RNS::Instrumentation::formatStackPersisted(
+            stored, sizeof(stored), sampled, RNS::Instrumentation::STACK_UNITS_BYTES);
+        expect(std::strcmp(stored, stored_values[i]) == 0,
+               "stored output preserves each raw byte count");
         expect(RNS::Instrumentation::stackLowWarning(sampled) == warning_values[i],
                "256-byte warning threshold remains unchanged");
     }
@@ -62,11 +71,6 @@ int main() {
         expect(sampled[i] == raw_values[i], "batch sampling preserves each raw byte count");
     }
 
-    char stored[64];
-    RNS::Instrumentation::formatStackPersisted(
-        stored, sizeof(stored), 257, RNS::Instrumentation::STACK_UNITS_BYTES);
-    expect(std::strcmp(stored, "stack_bytes=257") == 0,
-           "corrected persisted output is labeled as bytes");
     RNS::Instrumentation::formatStackPersisted(
         stored, sizeof(stored), 1028, RNS::Instrumentation::STACK_UNITS_LEGACY_X4);
     expect(std::strcmp(stored, "stack_legacy_x4=1028") == 0,

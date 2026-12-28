@@ -13,4 +13,4 @@ def test_stack_telemetry(tmp_path: Path) -> None:
         sources=[HERE / "test_stack_telemetry.cpp"],
         include_dirs=[],
     )
-    assert result.stdout.strip().endswith("24 passed, 0 failed"), result.stdout + result.stderr
+    assert result.stdout.strip().endswith("28 passed, 0 failed"), result.stdout + result.stderr
