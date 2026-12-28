@@ -1,32 +1,61 @@
 name: Build and Deploy Firmware
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - 'v*'
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
 
 permissions:
+  actions: read
   contents: write
   pages: write
   id-token: write
 
+# Do not let an older main/tag run publish after a newer one.
+concurrency:
+  group: firmware-publication
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    env:
+      BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout exact tested repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           submodules: recursive
           fetch-depth: 0
 
-      - name: Verify release tag points at current main
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify exact Test results before publication
+        id: publication
+        env:
+          TESTED_REF: ${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
+          python3 tools/verify_release_publication.py \
+            --repository "${{ github.repository }}" \
+            --run-id "${{ github.event.workflow_run.id }}" \
+            --expected-sha "$BUILD_SHA" \
+            --expected-ref "$TESTED_REF"
+          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+          if [[ "$TESTED_REF" == "main" || "$TESTED_REF" == "refs/heads/main" ]]; then
+            REF="refs/heads/main"
+          else
+            TAG="${TESTED_REF#refs/tags/}"
+            REF="refs/tags/$TAG"
+          fi
+          echo "REF=$REF" >> "$GITHUB_OUTPUT"
+          echo "PUBLISHED_REF=$REF" >> "$GITHUB_ENV"
+
+      - name: Verify release tag points at current main
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        run: |
+          TAG="${PUBLISHED_REF#refs/tags/}"
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid release tag: $TAG" >&2
             exit 1
@@ -48,13 +77,44 @@ jobs:
       - name: Audit release artifact
         run: python tools/audit_release_build.py
 
+      # These files stay in CI artifact storage, never in docs/flasher.
+      - name: Prepare access-controlled crash decoding metadata
+        run: |
+          set -e
+          trap 'rm -f compile_commands.json' EXIT
+          pio run -e tdeck-release -t compiledb
+          python tools/check_firmware_budgets.py \
+            --root "$PWD" \
+            --environment tdeck-release \
+            --compile-commands "$PWD/compile_commands.json" \
+            --verify-configuration \
+            --build-sha "$BUILD_SHA" \
+            --metadata-dir "$PWD/.pio/crash-decode" \
+            --report "$PWD/.pio/crash-decode/budget-report.json"
+
+      - name: Upload access-controlled crash decoding artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-decode-tdeck-release-${{ github.event.workflow_run.head_sha }}
+          path: |
+            .pio/build/tdeck-release/firmware.elf
+            .pio/build/tdeck-release/firmware.map
+            .pio/crash-decode/build-sha.txt
+            .pio/crash-decode/build-flags.txt
+            .pio/crash-decode/compile-commands.json
+            .pio/crash-decode/dependency-versions.json
+            .pio/crash-decode/build-metadata.json
+            .pio/crash-decode/budget-report.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Determine version string
         id: version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          if [[ "$PUBLISHED_REF" == refs/tags/v* ]]; then
+            echo "VERSION=${PUBLISHED_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else
-            echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "VERSION=dev-${BUILD_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Copy firmware binaries
@@ -68,8 +128,8 @@ jobs:
 
           # For tagged releases, also deploy to a versioned path on GitHub Pages
           # so the flasher can fetch them same-origin (GitHub release downloads lack CORS)
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
+          if [[ "$PUBLISHED_REF" == refs/tags/v* ]]; then
+            TAG="${PUBLISHED_REF#refs/tags/}"
             mkdir -p "docs/flasher/firmware/releases/${TAG}"
             cp .pio/build/tdeck-release/bootloader.bin "docs/flasher/firmware/releases/${TAG}/"
             cp .pio/build/tdeck-release/partitions.bin "docs/flasher/firmware/releases/${TAG}/"
@@ -78,7 +138,7 @@ jobs:
           fi
 
       - name: Generate audited release metadata
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -98,7 +158,7 @@ jobs:
           {
             "schema": 1,
             "version": "${VERSION}",
-            "source_commit": "${GITHUB_SHA}",
+            "source_commit": "${BUILD_SHA}",
             "environment": "tdeck-release",
             "chip_family": "ESP32-S3",
             "flash_size": 8388608,
@@ -117,7 +177,7 @@ jobs:
             --version "${VERSION}"
 
       - name: Build Columba-compatible Pyxis package
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -129,7 +189,7 @@ jobs:
             --output "docs/flasher/firmware/pyxis-${VERSION}.pyxis.zip"
 
       - name: Build merged full-flash binary
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -143,7 +203,7 @@ jobs:
             --output "docs/flasher/firmware/pyxis-${VERSION}-merged.bin"
 
       - name: Download existing release assets for GitHub Pages
-        if: github.ref == 'refs/heads/main'
+        if: steps.publication.outputs.REF == 'refs/heads/main'
         run: |
           # Fetch all published releases and download their firmware assets
           # so versioned firmware is available same-origin on GitHub Pages.
@@ -175,7 +235,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate manifest files
-        if: github.ref == 'refs/heads/main'
+        if: steps.publication.outputs.REF == 'refs/heads/main'
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -214,7 +274,7 @@ jobs:
           EOF
 
       - name: Generate root landing page from README
-        if: github.ref == 'refs/heads/main'
+        if: steps.publication.outputs.REF == 'refs/heads/main'
         run: |
           mkdir -p docs/root
           pip install markdown
@@ -253,7 +313,7 @@ jobs:
           "
 
       - name: Deploy root landing page
-        if: github.ref == 'refs/heads/main'
+        if: steps.publication.outputs.REF == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -261,7 +321,7 @@ jobs:
           keep_files: true
 
       - name: Deploy flasher to GitHub Pages
-        if: github.ref == 'refs/heads/main'
+        if: steps.publication.outputs.REF == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -270,7 +330,7 @@ jobs:
           keep_files: true
 
       - name: Deploy versioned web-flasher assets
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -279,7 +339,7 @@ jobs:
           keep_files: true
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.VERSION }}

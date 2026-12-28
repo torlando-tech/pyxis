@@ -146,7 +146,7 @@ def test_flasher_fails_closed_when_published_releases_cannot_be_loaded():
 def test_tag_builds_cannot_overwrite_pages_and_only_main_deploys():
     workflow = WORKFLOW.read_text()
 
-    assert workflow.count("if: github.ref == 'refs/heads/main'") >= 4
+    assert workflow.count("if: steps.publication.outputs.REF == 'refs/heads/main'") >= 4
     assert "select(.draft == false)" in workflow
     assert "select(.draft == false and .prerelease == false)" not in workflow
     assert 'select(any(.assets[]; .name == "pyxis-release.json"))' in workflow
@@ -169,7 +169,7 @@ def test_tag_release_includes_audited_persistence_safety_metadata():
 
     assert "Generate audited release metadata" in workflow
     assert '"persistence_safe": true' in workflow
-    assert '"source_commit": "${GITHUB_SHA}"' in workflow
+    assert '"source_commit": "${BUILD_SHA}"' in workflow
     assert "pyxis-release.json" in workflow
     assert "sha256sum" in workflow
     for image in ("bootloader.bin", "partitions.bin", "boot_app0.bin", "firmware.bin"):
