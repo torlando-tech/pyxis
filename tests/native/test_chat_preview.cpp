@@ -102,6 +102,20 @@ void testUtf8Boundaries() {
     checkBounded(preview);
 
     beginTest();
+    // The cap includes the lead byte and first continuation of the euro sign.
+    // Both retained bytes must be removed rather than leaving invalid UTF-8.
+    input.assign(598, 'a');
+    input.insert(input.end(), euro, euro + 3);
+    input.insert(input.end(), {'t', 'a', 'i', 'l'});
+    const std::vector<uint8_t> split_original = input;
+    makeChatPreview(input.data(), input.size(), preview);
+    CHECK(preview.truncated);
+    CHECK(preview.source_size == 598);
+    CHECK(retained(preview) == std::string(598, 'a') + "...");
+    CHECK(input == split_original);
+    checkBounded(preview);
+
+    beginTest();
     // Here the cap ends immediately after a complete euro sign, so it must
     // not back up another character.
     input.assign(597, 'a');
