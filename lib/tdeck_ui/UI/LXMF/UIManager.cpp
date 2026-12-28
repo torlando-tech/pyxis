@@ -26,6 +26,7 @@
 #include <microReticulum/Utilities/OS.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <Instrumentation/StackTelemetry.h>
 #include "UnknownSourceKeyRequest.h"
 #include <cstring>
 #include <new>
@@ -4017,7 +4018,9 @@ static void lxst_breadcrumb(uint8_t step, uint32_t heap) {
     prefs.begin("lxst_dbg", false);
     prefs.putUChar("step", step);
     prefs.putUInt("heap", heap);
-    prefs.putUInt("stack", (unsigned)uxTaskGetStackHighWaterMark(nullptr) * 4);
+    // ESP-IDF returns bytes; a new key keeps old 4x-scaled records identifiable.
+    RNS::Instrumentation::storeStackTelemetry(
+        prefs, nullptr, RNS::Instrumentation::stackHighWaterMarkBytes);
     prefs.end();
 }
 
