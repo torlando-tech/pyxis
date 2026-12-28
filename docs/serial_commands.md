@@ -63,7 +63,9 @@ the durable-success stage; a record with `save_failed` is never durable even
 if it also has `received`. `telemetry_only` returns before persistence or UI
 rendering. `rendered` is recorded only for an immediate visible-chat update;
 a deferred conversation-list refresh is not reported as rendered.
-`callback_ms`, `save_ms`, and `ui_ms` are elapsed milliseconds.
+`callback_ms` is the receive-callback entry-to-exit duration, including its
+persistence and UI work; `save_ms` and `ui_ms` are elapsed milliseconds for
+their respective stages.
 `ram_free`/`ram_largest` and `psram_free`/`psram_largest` are bytes;
 `stack_bytes` and `lvgl_stack_bytes` are raw ESP-IDF stack high-water-mark
 bytes (not scaled words). `loop` reuses the main-loop step number, and the
