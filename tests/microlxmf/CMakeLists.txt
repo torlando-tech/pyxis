@@ -17,25 +17,34 @@ endif()
 
 add_subdirectory(${MICROLXMF_BRIDGE_DIR} microlxmf-bridge)
 
-# Instrument the pinned microLXMF and microReticulum objects as well as the
-# receive executable. INTERFACE link options propagate the sanitizer runtime to
-# every consumer, including the existing telemetry and benchmark targets.
-# Header-only ArduinoJson/MsgPack/microStore and C bz2/tlsf objects are not
-# separately instrumented; ASan/LSan still checks their allocation boundaries.
-function(pyxis_sanitize_native_library target)
-    if(TARGET ${target})
-        target_compile_options(${target} PRIVATE
-            -fsanitize=address,undefined
-            -fno-omit-frame-pointer
-        )
-        target_link_options(${target} INTERFACE
-            -fsanitize=address,undefined
-        )
-    endif()
-endfunction()
-pyxis_sanitize_native_library(MicroLXMFLib)
-pyxis_sanitize_native_library(microReticulum)
-pyxis_sanitize_native_library(ReticulumStatic)
+# Keep the existing MicroLXMFLib and microReticulum targets unsanitized so the
+# telemetry and conversation-list benchmark baselines remain comparable. Build
+# a receive-only copy of the pinned microLXMF objects with ASan/UBSan instead.
+# microReticulum, header-only ArduinoJson/MsgPack/microStore, and C bz2/tlsf
+# objects are not separately instrumented; ASan/LSan still checks allocations.
+if(TARGET microReticulum)
+    set(PYXIS_RECEIVE_RETICULUM_TARGET microReticulum)
+elseif(TARGET ReticulumStatic)
+    set(PYXIS_RECEIVE_RETICULUM_TARGET ReticulumStatic)
+else()
+    message(FATAL_ERROR "microReticulum did not expose a supported CMake target")
+endif()
+file(GLOB_RECURSE MICROLXMF_RECEIVE_SOURCES ${MICROLXMF_SRC}/LXMF/*.cpp)
+add_library(MicroLXMFLibReceive STATIC ${MICROLXMF_RECEIVE_SOURCES})
+target_include_directories(MicroLXMFLibReceive PUBLIC ${MICROLXMF_SRC})
+target_link_libraries(MicroLXMFLibReceive PUBLIC
+    ${PYXIS_RECEIVE_RETICULUM_TARGET}
+    ArduinoJson
+    MsgPack
+)
+target_compile_options(MicroLXMFLibReceive PRIVATE
+    -fexceptions
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+)
+target_link_options(MicroLXMFLibReceive INTERFACE
+    -fsanitize=address,undefined
+)
 
 add_executable(test_pyxis_telemetry_field
     test_telemetry_field_roundtrip.cpp
@@ -65,7 +74,7 @@ target_link_options(test_pyxis_telemetry_field PRIVATE
 add_executable(test_pyxis_receive_roundtrip
     test_receive_roundtrip.cpp
 )
-target_link_libraries(test_pyxis_receive_roundtrip PRIVATE MicroLXMFLib)
+target_link_libraries(test_pyxis_receive_roundtrip PRIVATE MicroLXMFLibReceive)
 target_compile_definitions(test_pyxis_receive_roundtrip PRIVATE
     MICROLXMF_NATIVE=1
     NATIVE=1
