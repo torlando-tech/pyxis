@@ -50,7 +50,7 @@ public:
      */
     struct MessageItem {
         RNS::Bytes message_hash;
-        String content;
+        String content;  // Bounded preview; full text remains in MessageStore.
         char timestamp_str[16];  // "12:34 PM" format - fixed buffer to avoid fragmentation
         bool outgoing;      // true if sent by us
         bool delivered;     // true if delivery confirmed
@@ -142,7 +142,7 @@ public:
      * msgpack unpack) and the modal build happen here, off the LVGL task.
      * The store is main-loop-only (it shares one JsonDocument between
      * save + load), and the rendered rows only hold the display-capped
-     * content (the metadata cache caps at 600 chars), so the full view
+     * content (the metadata cache caps at 600 source bytes), so the full view
      * must come from disk.
      */
     void tick_pending_full_message();
@@ -279,11 +279,8 @@ private:
     static constexpr size_t MESSAGES_PER_PAGE = 10; // full first page (filled in background)
     static constexpr size_t BG_FILL_BATCH = 2;      // older messages streamed per tick
     static constexpr size_t MAX_DISPLAYED_MESSAGES = 50;  // Cap to prevent memory exhaustion
-    // Cap the text rendered per bubble. LVGL lays out (and re-draws on scroll) a
-    // wrapped label in O(length); a multi-KB message (e.g. a large bz2-delivered
-    // payload) becomes a 50+ line bubble that crawls when scrolled past. The full
-    // content stays stored; only the rendered text is truncated.
-    static constexpr size_t MAX_DISPLAY_CHARS = 600;
+    // MessageItem::content is bounded by ChatPreview.h; MessageStore retains
+    // the complete text for long-press and Copy.
     bool _loading_more;                            // Prevent concurrent loads
     // Streaming state. _bg_fill_active is atomic because on_scroll() (LVGL task)
     // and refresh() may set it while tick_background_fill() (main loop) reads it;
