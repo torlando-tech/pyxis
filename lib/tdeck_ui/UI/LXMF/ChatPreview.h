@@ -26,8 +26,9 @@ struct ChatPreview {
 };
 
 // Copy only the display prefix from a byte span. A cap that lands inside a
-// UTF-8 sequence backs up to its leading byte; an exact 600-byte span is not
-// considered truncated merely because metadata may use the same cap.
+// UTF-8 sequence backs up to its leading byte, including when MessageStore
+// already capped the metadata. An exact 600-byte span is not considered
+// truncated merely because metadata may use the same cap.
 inline void makeChatPreview(const uint8_t* data, size_t size, ChatPreview& preview) {
     preview.size = 0;
     preview.source_size = 0;
@@ -39,14 +40,27 @@ inline void makeChatPreview(const uint8_t* data, size_t size, ChatPreview& previ
 
     const bool truncated = size > MAX_SOURCE_BYTES;
     size_t source_size = truncated ? MAX_SOURCE_BYTES : size;
-    if (truncated && (data[source_size] & 0xc0) == 0x80) {
-        // The first omitted byte is a continuation, so the prefix ends in
-        // the middle of a code point. Remove its continuations and lead.
-        while (source_size > 0 && (data[source_size - 1] & 0xc0) == 0x80) {
-            --source_size;
+
+    // Validate the final code point in the retained span, whether this helper
+    // capped it or MessageStore already capped the metadata. Walk back over
+    // continuation bytes to the lead, then remove an incomplete sequence.
+    size_t sequence_start = source_size;
+    while (sequence_start > 0 && (data[sequence_start - 1] & 0xc0) == 0x80) {
+        --sequence_start;
+    }
+    if (sequence_start > 0) {
+        const size_t lead_index = sequence_start - 1;
+        const uint8_t lead = data[lead_index];
+        size_t code_point_size = 1;
+        if ((lead & 0xe0) == 0xc0) {
+            code_point_size = 2;
+        } else if ((lead & 0xf0) == 0xe0) {
+            code_point_size = 3;
+        } else if ((lead & 0xf8) == 0xf0) {
+            code_point_size = 4;
         }
-        if (source_size > 0) {
-            --source_size;
+        if (code_point_size > source_size - lead_index) {
+            source_size = lead_index;
         }
     }
 
