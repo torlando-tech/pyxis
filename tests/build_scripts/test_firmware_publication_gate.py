@@ -139,6 +139,33 @@ def test_release_workflow_preserves_pending_tag_publications():
     assert "refs/heads/main" in concurrency["group"]
 
 
+def test_pages_deployments_retry_without_masking_failures():
+    release = workflow("release-firmware.yml")
+    steps = release["jobs"]["build-and-deploy"]["steps"]
+
+    for initial_id, retry_id in (
+        ("deploy-root", "deploy-root-retry"),
+        ("deploy-flasher", "deploy-flasher-retry"),
+        ("deploy-versioned", "deploy-versioned-retry"),
+    ):
+        initial_index = next(
+            index for index, step in enumerate(steps) if step.get("id") == initial_id
+        )
+        attempts = steps[initial_index : initial_index + 3]
+        assert [step.get("uses") for step in attempts] == [
+            "peaceiris/actions-gh-pages@v4"
+        ] * 3
+        assert attempts[0]["continue-on-error"] is True
+        assert attempts[1]["id"] == retry_id
+        assert attempts[1]["continue-on-error"] is True
+        assert "continue-on-error" not in attempts[2]
+        assert attempts[1]["if"] == f"steps.{initial_id}.outcome == 'failure'"
+        assert attempts[2]["if"] == (
+            f"steps.{initial_id}.outcome == 'failure' && "
+            f"steps.{retry_id}.outcome == 'failure'"
+        )
+
+
 def test_release_workflow_reuses_test_run_and_checks_out_exact_sha():
     test = workflow("test.yml")
     release = workflow("release-firmware.yml")
