@@ -50,7 +50,8 @@ FILE_PATTERNS = {
 }
 
 FILE_LOCATIONS = (PLATFORMIO, AUDIT, WORKFLOW, CMAKE, RUN_FLOW)
-WORKFLOW_STEP = re.compile(r"(?m)^[ \t]*-[ \t]+name:")
+WORKFLOW_STEP = re.compile(r"(?m)^[ \t]*-[ \t]+(?:name|uses):")
+WORKFLOW_JOB = re.compile(r"(?m)^  ([A-Za-z0-9_.-]+):[ \t]*$")
 WORKFLOW_REPOSITORY = re.compile(
     r"(?m)^[ \t]*repository:[ \t]*torlando-tech/microReticulum[ \t]*$"
 )
@@ -59,32 +60,68 @@ WORKFLOW_REF = re.compile(
 )
 
 
-def _workflow_pins(text: str) -> list[str]:
-    """Read refs from complete checkout steps, independent of `with` key order."""
+def _workflow_job_blocks(text: str) -> list[tuple[str, str]]:
+    jobs = re.search(r"(?m)^jobs:[ \t]*$", text)
+    if jobs is None:
+        return []
+    job_text = text[jobs.end() :]
+    next_section = re.search(r"(?m)^[^\s#]", job_text)
+    if next_section:
+        job_text = job_text[: next_section.start()]
 
-    starts = list(WORKFLOW_STEP.finditer(text))
-    pins: list[str] = []
+    starts = list(WORKFLOW_JOB.finditer(job_text))
+    blocks = []
     for index, start in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        step = text[start.start() : end]
-        if WORKFLOW_REPOSITORY.search(step):
-            pins.extend(WORKFLOW_REF.findall(step))
-    return pins
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(job_text)
+        blocks.append((start.group(1), job_text[start.start() : end]))
+    return blocks
 
 
-def _read_file_pins(root: Path, location: str, errors: list[str]) -> list[str]:
+def _workflow_pins_by_job(text: str) -> dict[str, tuple[list[str], int]]:
+    """Return refs and checkout-step counts for each applicable CI job."""
+
+    jobs = {}
+    for name, job in _workflow_job_blocks(text):
+        starts = list(WORKFLOW_STEP.finditer(job))
+        pins: list[str] = []
+        declarations = 0
+        for index, start in enumerate(starts):
+            end = starts[index + 1].start() if index + 1 < len(starts) else len(job)
+            step = job[start.start() : end]
+            if WORKFLOW_REPOSITORY.search(step):
+                declarations += 1
+                pins.extend(WORKFLOW_REF.findall(step))
+        if declarations:
+            jobs[name] = (pins, declarations)
+    return jobs
+
+
+def _read_text(root: Path, location: str, errors: list[str]) -> str | None:
     path = root / location
     if not path.is_file():
         errors.append(f"{location}: missing file {location}")
-        return []
+        return None
     try:
-        text = path.read_text()
+        return path.read_text()
     except (OSError, UnicodeError) as error:
         errors.append(f"{location}: cannot read pin: {error}")
+        return None
+
+
+def _read_file_pins(root: Path, location: str, errors: list[str]) -> list[str]:
+    text = _read_text(root, location, errors)
+    if text is None:
         return []
-    if location == WORKFLOW:
-        return _workflow_pins(text)
     return FILE_PATTERNS[location].findall(text)
+
+
+def _read_workflow_pins(
+    root: Path, errors: list[str]
+) -> dict[str, tuple[list[str], int]]:
+    text = _read_text(root, WORKFLOW, errors)
+    if text is None:
+        return {}
+    return _workflow_pins_by_job(text)
 
 
 def _read_gitlink(root: Path) -> tuple[list[str], list[str]]:
@@ -159,18 +196,44 @@ def alignment_mismatches(
 
     ``expected_sha`` is explicit in fixture tests so even a drifted gitlink can
     be checked against a known-good commit.  For a real checkout it defaults to
-    the gitlink, falling back to PlatformIO when the gitlink is unavailable.
+    the gitlink, falling back to PlatformIO or a workflow declaration when the
+    gitlink is unavailable.
     """
 
     errors = list(git_errors or [])
+    workflow_jobs = _read_workflow_pins(root, errors)
     pins = {
         location: _read_file_pins(root, location, errors)
         for location in FILE_LOCATIONS
+        if location != WORKFLOW
     }
+    pins[WORKFLOW] = [
+        value for values, _ in workflow_jobs.values() for value in values
+    ]
     pins[GITLINK] = list(gitlink_pins)
     pins[SUBMODULE] = list(submodule_pins)
 
     for location in LOCATIONS:
+        if location == WORKFLOW:
+            if not workflow_jobs:
+                errors.append(f"{WORKFLOW}: missing microReticulum pin")
+            for job, (values, declarations) in workflow_jobs.items():
+                job_location = f"{WORKFLOW} job {job}"
+                if len(values) < declarations:
+                    errors.append(f"{job_location}: missing microReticulum pin")
+                declaration_count = max(declarations, len(values))
+                if declaration_count > 1:
+                    errors.append(
+                        f"{job_location}: duplicate microReticulum pins "
+                        f"({declaration_count}): " + ", ".join(values)
+                    )
+                for value in values:
+                    if not SHA.fullmatch(value):
+                        errors.append(
+                            f"{job_location}: invalid microReticulum pin {value!r}"
+                        )
+            continue
+
         values = pins[location]
         if not values:
             errors.append(f"{location}: missing microReticulum pin")
@@ -187,8 +250,21 @@ def alignment_mismatches(
     reference = expected_sha or _single_valid_pin(pins[GITLINK])
     if reference is None:
         reference = _single_valid_pin(pins[PLATFORMIO])
+    if reference is None:
+        reference = next(
+            (value for value in pins[WORKFLOW] if SHA.fullmatch(value)), None
+        )
     if reference is not None:
         for location in LOCATIONS:
+            if location == WORKFLOW:
+                for job, (values, _) in workflow_jobs.items():
+                    for value in values:
+                        if SHA.fullmatch(value) and value != reference:
+                            errors.append(
+                                f"{WORKFLOW} job {job}: {value} != expected "
+                                f"microReticulum {reference}"
+                            )
+                continue
             for value in pins[location]:
                 if SHA.fullmatch(value) and value != reference:
                     errors.append(
@@ -264,6 +340,23 @@ def _duplicate_pin(root: Path, location: str) -> None:
     path.write_text(content + declaration)
 
 
+def _add_workflow_job(root: Path, name: str, pin: str = PIN) -> None:
+    path = root / WORKFLOW
+    path.write_text(
+        path.read_text()
+        + (
+            f"  {name}:\n"
+            "    steps:\n"
+            "      - name: Checkout pinned microReticulum reference\n"
+            "        uses: actions/checkout@v4\n"
+            "        with:\n"
+            "          repository: torlando-tech/microReticulum\n"
+            f"          ref: {pin}\n"
+            "          path: .ci/microReticulum\n"
+        )
+    )
+
+
 @pytest.mark.parametrize("location", LOCATIONS)
 def test_drift_in_each_location_is_reported(tmp_path: Path, location: str):
     root = _fixture_root(tmp_path)
@@ -314,6 +407,43 @@ def test_duplicate_pin_in_each_location_is_reported(tmp_path: Path, location: st
     assert any(
         location in message and "duplicate microReticulum pins" in message
         for message in mismatches
+    ), mismatches
+
+
+def test_workflow_allows_same_pin_in_multiple_jobs(tmp_path: Path):
+    root = _fixture_root(tmp_path)
+    _add_workflow_job(root, "second")
+
+    mismatches = alignment_mismatches(root, [PIN], [PIN], expected_sha=PIN)
+
+    assert mismatches == [], mismatches
+
+
+def test_workflow_rejects_duplicate_pin_within_one_job(tmp_path: Path):
+    root = _fixture_root(tmp_path)
+    _add_workflow_job(root, "second")
+    _duplicate_pin(root, WORKFLOW)
+
+    mismatches = alignment_mismatches(root, [PIN], [PIN], expected_sha=PIN)
+
+    assert any(
+        "job second" in message and "duplicate microReticulum pins (2)" in message
+        for message in mismatches
+    ), mismatches
+
+
+def test_workflow_reports_cross_job_sha_drift(tmp_path: Path):
+    root = _fixture_root(tmp_path)
+    _add_workflow_job(root, "second", OTHER_PIN)
+    _add_workflow_job(root, "third", THIRD_PIN)
+
+    mismatches = alignment_mismatches(root, [PIN], [PIN], expected_sha=PIN)
+
+    assert any(
+        "job second" in message and OTHER_PIN in message for message in mismatches
+    ), mismatches
+    assert any(
+        "job third" in message and THIRD_PIN in message for message in mismatches
     ), mismatches
 
 
