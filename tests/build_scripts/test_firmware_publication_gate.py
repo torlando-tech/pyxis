@@ -81,12 +81,53 @@ def test_absent_required_test_job_blocks_publication():
         validate(successful_run(), jobs)
 
 
+def test_required_inventory_covers_every_test_workflow_job():
+    test = workflow("test.yml")
+
+    assert set(gate.REQUIRED_TEST_JOBS) == set(test["jobs"])
+    for job_id, job in test["jobs"].items():
+        assert job["name"] in gate.REQUIRED_TEST_JOBS[job_id]
+
+
+def test_incomplete_firmware_job_inventory_blocks_publication():
+    jobs = [
+        job
+        for job in successful_jobs()
+        if job["name"] != "T-Deck test firmware and base memory budget"
+    ]
+
+    with pytest.raises(gate.PublicationError, match="tdeck-test"):
+        validate(successful_run(), jobs)
+
+
+def test_failed_firmware_budget_job_blocks_publication():
+    jobs = successful_jobs()
+    budget_job = next(
+        job for job in jobs if job["name"] == "T-Deck test firmware and base memory budget"
+    )
+    budget_job["conclusion"] = "failure"
+
+    with pytest.raises(gate.PublicationError, match="did not succeed: tdeck-test"):
+        validate(successful_run(), jobs)
+
+
 def test_failed_test_workflow_blocks_publication():
     run = successful_run()
     run["conclusion"] = "failure"
 
     with pytest.raises(gate.PublicationError, match="did not complete successfully"):
         validate(run, successful_jobs())
+
+
+def test_incomplete_lint_job_inventory_blocks_publication():
+    jobs = [
+        job
+        for job in successful_jobs()
+        if job["name"] != "Narrow Python and portable C++ lint gates"
+    ]
+
+    with pytest.raises(gate.PublicationError, match="lint"):
+        validate(successful_run(), jobs)
 
 
 def test_exact_successful_main_run_allows_publication():
