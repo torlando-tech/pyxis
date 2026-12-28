@@ -1,0 +1,39 @@
+# Receive reliability budget
+
+| Path | Transfer and pre-callback allocation | Decoded output and storage expansion | Concurrency | Rejection and proof behavior | Evidence / remaining decision |
+|---|---|---|---|---|---|
+| Direct LXMF resource | Pinned `LXMRouter::on_incoming_link_established` selects `ACCEPT_ALL`; the ordinary `Link::receive` branch calls `Resource::accept` without an application maximum. `max_decompressed_size=0` means unlimited in `within_size_limit`. `Resource::accept` computes parts from advertised transfer size `t` and SDU and reserves `_parts` plus `_hashmap` before the resource-started/LXMF callback. | `d` is advertised decoded size. The pinned plain path has no configured output ceiling; compressed assembly has the existing resource default (`AUTO_COMPRESS_MAX_SIZE`, 16,777,215 bytes), but that is not an early transfer-allocation bound. RAM includes parts, hashmap, stream/plaintext and optional decompressed copies; LXMF unpack and durable message storage happen after assembly. No C++ `Resource` disk staging is used. | Per-link incoming resources; no global resource-count cap was found. The 16-slot LXMF pending-inbound pool is not a transport allocation cap. | Pinned direct path has no policy rejection at advertisement. The separate E upstream change rejects impossible geometry before allocation and cancels plain/decoded size, hash, or assembly failures before `prove()`/completion callback. Live sender-visible PRF/RCL behavior is not hardware-verified. | No board-specific free PSRAM/internal-RAM measurement or controlled peer is available. A chat/UI cap cannot protect this assembly path. A direct transfer/decoded/count limit remains a device-policy decision. |
+| Propagated batch (`/list` and `/get`) | Both `LXMRouter::on_message_list_response` and `on_message_get_response` call `Link::request` without `max_response_size`; its default is zero (unlimited). The response therefore reaches the same advertised-`d` and advertised-`t` allocation path without an application limit. `/get` returns a MsgPack array of complete LXMF messages. | The list response creates an unbounded `available_ids` vector. The get response creates the response bytes, MsgPack binary copies, `received_ids`, per-message encrypted/decrypted/full-data buffers, and unpacked messages before `pending_inbound_push`. The inbound pool holds 16 messages but does not bound the response or per-message temporary allocations. | One propagation sync operation, but its array length and message count are peer-controlled; no byte/count ceiling is enforced here. | Short/wrong-destination/decrypt/unpack failures are dropped or caught; there is no size/count rejection before allocation. The outbound propagation resource pool is a different path and is not evidence of a receive bound. | Add explicit response byte and message-count limits to both propagation requests after selecting a board-safe policy; do not infer one from desktop tests. |
+| NomadNet ordinary and image responses | `UIManager::nomad_send_request` passes 65,664 wire bytes (`64 KiB + 64`) for ordinary responses and 16,448 (`16 KiB + 64`) for partial responses. Image requests use 65,664. The `Link` response branch prechecks advertised `d` and passes that maximum to `Resource::accept`; the single-slot mailbox also clamps to its wire ceiling. | Ordinary decoded mailbox capacity is 65,536 bytes; partial decoded capacity is 16,384 bytes. Parser, image decoder, and mailbox copies are additional application storage. The transfer size `t` is still geometry-checked rather than given a separate transfer-byte ceiling, so compressed transfer allocation is not fully bounded by the decoded limit. | One ordinary request and one image request are retained; image fetches are sequential in the loader. Other transport resources are not globally capped by these mailboxes. | Oversized advertised responses are rejected with `Resource::reject` and the request-failed callback. A mailbox `OVERSIZED` event is a later application backstop, not proof that transport allocation was bounded. | Host real-peer coverage passes; device headroom and compressed-transfer behavior remain to be measured. |
+
+## Pinned trace
+
+- **microLXMF `82d2e54d721d9e4ce3ffc0049d9996aa5632390a`**: `src/LXMF/LXMRouter.cpp:1646-1660` registers direct packet/resource callbacks and selects `ACCEPT_ALL`; `on_resource_concluded` at `1663` runs only after RNS has assembled the resource. Propagated sync requests are built at `2160-2240`; `on_message_get_response` and `process_propagated_lxmf` are at `2249-2375`.
+- **microReticulum `9dd3fa664792d23d6941985edc70aea05b77dcbc`**: `src/microReticulum/Link.cpp:1386` is the ordinary no-limit accept; `1404-1410` is the response accept with `pending_request.max_response_size()`; `1430` and `1438` are the `ACCEPT_ALL` accepts. `src/microReticulum/Resource.cpp:63-174` performs admission/allocation; `687` starts assembly; `865` receives parts. `Utilities/SizeLimit.h:8-9` defines zero as unlimited.
+- **NomadNet application trace**: `lib/tdeck_ui/UI/LXMF/NomadNetMailbox.h:15-17` defines 65,536/65,664; `NomadNetPartialController.h:14-16` defines 16,384/16,448; `UIManager.cpp:3584-3625` passes the ordinary/partial limits and `3284-3320` passes the image limit.
+
+## E upstream change (not integrated into Pyxis pins)
+
+Upstream PR: https://github.com/torlando-tech/microReticulum/pull/5  
+Branch: `fix/resource-allocation-accounting`  
+Final head: `d6e0bf45f4a0940c82d916f6c2329eb3b1fba64e`  
+Pinned basis: `9dd3fa664792d23d6941985edc70aea05b77dcbc`
+
+Changed files: `src/microReticulum/Resource.cpp`, `src/microReticulum/Cryptography/BZ2.cpp`, `test/test_crypto/test_crypto.cpp`, and `test/test_resource_advertisement/test_resource_advertisement.cpp`.
+
+The change is policy-neutral: it adds overflow-safe geometry rejection, plain/decoded output consistency checks, cancellation before proof on assembly failures, native BZ2 span/heuristic overflow guards, and a non-ESP32 Arduino heap-allocation guard. It does **not** select a direct-LXMF device cap, impose a transfer-byte ceiling, or update a Pyxis dependency pin.
+
+## Host and release evidence
+
+- Required pinned receive roundtrip: `PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q tests/reference/test_microlxmf_receive.py` with pristine pinned source overrides: **1 passed, 0 skipped**.
+- The successful host binary's large-field save instrumentation reported `peak_allocation_bytes=66638`, `retained_bytes=0`, `peak_live_bytes=100079`, `retained_live_bytes=33441`, `cumulative_allocated_bytes=162041`, `allocations=105`. These are host message-store measurements, not receive-assembly or device-headroom measurements.
+- Required release pytest selection with the pinned RNS 1.5.4/NomadNet 1.4.3 reference and x86 real-peer client: **464 passed, 0 skipped**.
+- `pio run -e tdeck`: **success**; RAM 76,648/327,680 bytes, flash 3,002,661/3,145,728 bytes.
+- `pio run -e tdeck-release`: **success**; RAM 75,000/327,680 bytes, flash 2,992,565/3,145,728 bytes.
+- `python3 tools/audit_release_build.py`: **passed**; audited firmware size 2,992,928 bytes.
+- Final focused upstream native tests: `test_resource_advertisement` **8/8 passed** and `test_crypto` **12/12 passed**.
+- `git diff --check`: **passed** for the Pyxis and upstream worktrees.
+
+## Skipped hardware and next decision
+
+The hardware matrix and device-limit selection are **skipped**: no board or controlled peer is available, and no sender-visible PRF/RCL or device-memory measurement was fabricated. Before integrating the upstream change through a pin bump, measure the target's free PSRAM/internal RAM and concurrent receive count, then choose explicit direct and propagated transfer/decoded/count limits and test plain/compressed boundaries, cancellation, cleanup, and a following valid delivery.
