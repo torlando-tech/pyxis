@@ -21,6 +21,7 @@ Expected output when working:
     [12:00:06.012] Echo SENT (state=delivered)
 """
 import os, sys, time, threading, datetime
+import zlib
 
 # Pin to a local checkout of RNS + LXMF if one exists, so the bot
 # uses the same library pyxis interops with rather than whatever
@@ -42,6 +43,12 @@ def ts():
 
 def log(msg):
     print(f"[{ts()}] {msg}", flush=True)
+
+
+def payload_evidence(data):
+    """Log identity evidence without retaining or printing a large body."""
+    return (f"bytes={len(data)} crc32={zlib.crc32(data) & 0xffffffff:08x} "
+            f"prefix={data[:32]!r}")
 
 
 CONFIG_DIR = "/tmp/echobot-rnsconfig"
@@ -174,19 +181,23 @@ def on_delivery(message):
         LXMF.LXMessage.DIRECT: "DIRECT",
         LXMF.LXMessage.PROPAGATED: "PROPAGATED",
     }.get(message.method, str(message.method))
+    content_bytes = message.content
     try:
-        content = message.content.decode("utf-8")
+        content = content_bytes.decode("utf-8")
     except Exception:
-        content = repr(message.content)
-    title = ""
+        content = repr(content_bytes)
+    title_bytes = message.title or b""
     try:
-        if message.title:
-            title = message.title.decode("utf-8")
+        title = title_bytes[:32].decode("utf-8")
     except Exception:
-        title = repr(message.title)
+        title = repr(title_bytes[:32])
+    # Keep short-message compatibility for log consumers, but never print a
+    # large body.  The length/CRC/prefix is sufficient for the device probe.
+    short_content = (f"content={content!r} "
+                     if len(content_bytes) <= 32 else "")
     log(
         f"Message RX: from={src_hex} method={method} "
-        f"title={title!r} content={content!r}"
+        f"title={title!r} {short_content}{payload_evidence(content_bytes)}"
     )
 
     # Echo back. Mirror the sender's method so PROPAGATED messages
@@ -215,7 +226,8 @@ def on_delivery(message):
         # compression-capable). That forces pyxis's Resource::assemble() to
         # bz2_decompress on receive — the path that, unpatched upstream, marks
         # the resource CORRUPT and tears down the link. If pyxis surfaces the
-        # full payload via T:RX, decompress-on-receive works on hardware.
+        # bounded length/CRC32/prefix via T:RX, decompress-on-receive works on
+        # hardware without retaining the full payload.
         if content.startswith("BZ2PROBE"):
             echo_body = "BZ2OK:" + ("ABCDABCDABCDABCD" * 96)  # ~1542 bytes, repeating
         else:
@@ -234,11 +246,26 @@ def on_delivery(message):
             echo_kwargs["include_ticket"] = False
         echo = LXMF.LXMessage(**echo_kwargs)
 
+        compression_logged = False
+        def log_compression(msg):
+            nonlocal compression_logged
+            if compression_logged:
+                return
+            resource = getattr(msg, "resource_representation", None)
+            if resource is None or not hasattr(resource, "compressed"):
+                return
+            compression_logged = True
+            mode = "bz2" if resource.compressed else "none"
+            log(f"  Echo resource compression={mode} method={method}")
+
         def on_delivered(msg):
+            log_compression(msg)
             log(f"  Echo DELIVERED to {src_hex}")
         def on_failed(msg):
+            log_compression(msg)
             log(f"  Echo FAILED to {src_hex} state={msg.state}")
         def on_sent(msg):
+            log_compression(msg)
             log(f"  Echo SENT (PRF received) to {src_hex}")
 
         echo.register_delivery_callback(on_delivered)
@@ -252,6 +279,9 @@ def on_delivery(message):
 
         router.handle_outbound(echo)
         log(f"  Echo queued for delivery to {src_hex}")
+        # handle_outbound queues work; callbacks observe the resource after
+        # LXMF has made its actual compression decision.
+        log_compression(echo)
     except Exception as e:
         log(f"  Echo construction failed: {e}")
 
