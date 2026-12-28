@@ -22,6 +22,17 @@ def test_pinned_microlxmf_chat_history_retention(tmp_path):
     if not (source / "LXMF" / "LXMessage.cpp").is_file():
         pytest.fail(f"pinned microLXMF source is unavailable at {microlxmf}")
 
+    # The bridge's legacy native fetch lacks <cstdint>. Use the already
+    # attested firmware-pinned source instead of changing any dependency pin.
+    default_microreticulum = ROOT / ".ci" / "microReticulum"
+    if not default_microreticulum.is_dir():
+        default_microreticulum = ROOT / ".pio" / "libdeps" / "tdeck" / "microReticulum"
+    microreticulum = Path(
+        os.environ.get("PYXIS_MICRORETICULUM_SRC", default_microreticulum)
+    )
+    if not (microreticulum / "CMakeLists.txt").is_file():
+        pytest.fail(f"native microReticulum source is unavailable at {microreticulum}")
+
     expected = "82d2e54d721d9e4ce3ffc0049d9996aa5632390a"
     actual = subprocess.run(
         ["git", "-C", str(microlxmf), "rev-parse", "HEAD"],
@@ -42,6 +53,7 @@ def test_pinned_microlxmf_chat_history_retention(tmp_path):
             f"-DMICROLXMF_BRIDGE_DIR={bridge}",
             f"-DMICROLXMF_SRC={source}",
             f"-DPYXIS_ROOT={ROOT}",
+            f"-DFETCHCONTENT_SOURCE_DIR_MICRORETICULUM={microreticulum}",
             "-DCMAKE_BUILD_TYPE=Debug",
         ],
         capture_output=True,
