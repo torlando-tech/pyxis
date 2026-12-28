@@ -4020,8 +4020,9 @@ static void lxst_breadcrumb(uint8_t step, uint32_t heap) {
     prefs.putUInt("heap", heap);
     const uint32_t stack_bytes = RNS::Instrumentation::stackHighWaterMarkBytes(
         nullptr, uxTaskGetStackHighWaterMark);
-    prefs.putUInt("stack", stack_bytes);
-    prefs.putUChar("stack_units", RNS::Instrumentation::STACK_UNITS_BYTES);
+    // A separate versioned key makes each corrected value self-describing;
+    // the old stack key remains available only as a legacy fallback.
+    prefs.putUInt("stack_bytes", stack_bytes);
     prefs.end();
 }
 

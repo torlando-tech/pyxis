@@ -1853,9 +1853,12 @@ void setup() {
         g_boot_lxst_step = step;
         if (step > 0) {
             uint32_t heap = _dbg.getUInt("heap", 0);
-            uint32_t stack = _dbg.getUInt("stack", 0);
-            uint8_t stack_units = _dbg.getUChar(
-                "stack_units", RNS::Instrumentation::STACK_UNITS_LEGACY_X4);
+            const bool corrected_stack = _dbg.isKey("stack_bytes");
+            uint32_t stack = corrected_stack ? _dbg.getUInt("stack_bytes", 0)
+                                             : _dbg.getUInt("stack", 0);
+            uint8_t stack_units = corrected_stack
+                ? RNS::Instrumentation::STACK_UNITS_BYTES
+                : RNS::Instrumentation::STACK_UNITS_LEGACY_X4;
             g_boot_lxst_heap = heap;
             g_boot_lxst_stack = stack;
             g_boot_lxst_stack_units = stack_units;

@@ -10,9 +10,9 @@ namespace RNS { namespace Instrumentation {
 // Keep the existing warning policy separate from any future safety margin.
 constexpr uint32_t STACK_LOW_WARNING_BYTES = 256U;
 
-// NVS breadcrumbs written before stack_units was introduced contain raw bytes
-// multiplied by four. The marker lets boot diagnostics distinguish them from
-// corrected byte values without silently reinterpreting old data.
+// Corrected NVS breadcrumbs use the stack_bytes key. Older breadcrumbs only
+// have stack, whose value was raw bytes multiplied by four. Key presence lets
+// boot diagnostics distinguish them without reinterpreting old data.
 constexpr uint8_t STACK_UNITS_LEGACY_X4 = 0U;
 constexpr uint8_t STACK_UNITS_BYTES = 1U;
 
