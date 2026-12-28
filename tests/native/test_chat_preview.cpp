@@ -116,6 +116,22 @@ void testUtf8Boundaries() {
     checkBounded(preview);
 
     beginTest();
+    // MessageStore may already have capped a longer message at 600 bytes.
+    // The original 599 ASCII bytes plus euro sign leave only its lead byte
+    // in that metadata span; the preview must not retain an incomplete UTF-8
+    // sequence even though the helper cannot see the omitted bytes.
+    input.assign(599, 'a');
+    input.push_back(euro[0]);
+    const std::vector<uint8_t> capped_metadata = input;
+    makeChatPreview(input.data(), input.size(), preview);
+    CHECK(!preview.truncated);
+    CHECK(preview.source_size == 599);
+    CHECK(preview.size == 599);
+    CHECK(retained(preview) == std::string(599, 'a'));
+    CHECK(input == capped_metadata);
+    checkBounded(preview);
+
+    beginTest();
     // Here the cap ends immediately after a complete euro sign, so it must
     // not back up another character.
     input.assign(597, 'a');
