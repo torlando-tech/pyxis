@@ -100,6 +100,7 @@ class FakeSerial:
     def __init__(self, tdeck):
         self.tdeck = tdeck
         self.rx_writes = 0
+        self.rx_requests = []
 
     def write(self, data):
         if data.startswith(b"T:LOOP"):
@@ -116,6 +117,7 @@ class FakeSerial:
             self.rx_writes += 1
             request = data.split()[1] if len(data.split()) > 1 else b"0"
             request = request.decode("ascii").strip()
+            self.rx_requests.append(request)
             if isinstance(self.tdeck.rx_script, list):
                 script = self.tdeck.rx_script
                 if script and isinstance(script[0], list):
@@ -399,6 +401,7 @@ def test_rx_poll_retries_a_late_echo_with_a_fresh_request():
     assert result is not None
     assert HARNESS.parse_rx_record(result)["content"] == "echo: late"
     assert tdeck.ser.rx_writes == 2
+    assert len(set(tdeck.ser.rx_requests)) == 2
 
 
 def test_rx_poll_ignores_stale_record_after_current_header():

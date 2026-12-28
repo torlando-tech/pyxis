@@ -610,8 +610,6 @@ def poll_tdeck_rx(t, expected_substring, timeout=60, *, expected_length=None,
     by ``save_failed`` is never a successful round trip.
     """
     global _rx_request_counter
-    _rx_request_counter += 1
-    request = _rx_request_counter
     deadline = time.time() + timeout
 
     def matching_header(line):
@@ -625,9 +623,10 @@ def poll_tdeck_rx(t, expected_substring, timeout=60, *, expected_length=None,
                 (header["request"] == 0 and header["epoch"] == 0))
 
     while time.time() < deadline:
-        # Every unsuccessful dump gets a fresh request. A late echo may arrive
-        # after the first response, and waiting for another header alone would
-        # never ask the device to dump it.
+        # Every unsuccessful dump gets a fresh request ID. A delayed reply from
+        # an earlier attempt must not satisfy this attempt's tagged-header check.
+        _rx_request_counter += 1
+        request = _rx_request_counter
         t.drain_lines()
         log("HARNESS-TX", f"T:RX {request}")
         t.ser.write(f"T:RX {request}\n".encode("ascii"))
