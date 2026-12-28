@@ -78,13 +78,19 @@ struct Name {
 };
 
 // Legacy names are raw UTF-8. Modern LXMF announces carry the name in
-// element zero. Ignore the contents of other fields after framing checks.
+// element zero. Real-world app_data is frequently the packed peer array
+// followed by sender-appended trailing bytes (observed live: a complete
+// fixarray(4) plus an 18-byte signed tail), so element zero is extracted as
+// soon as its framing is complete and everything after it is ignored rather
+// than rejecting the whole buffer. Bounds safety is unchanged: token() still
+// refuses to read a length before its header fits and checks every payload by
+// subtraction, and the name itself stays length- and UTF-8-bounded below.
 inline Name displayName(const uint8_t* p, size_t n) {
     if (!p || !n || n > 500) return {};
     if ((p[0] & 0xf0) == 0x90 || ((p[0] == 0xdc || p[0] == 0xdd) &&
         (n < 2 || (p[1] & 0xc0) != 0x80))) {
         Token array, name;
-        if (!count(p, n, true) || !token(p, n, array) || !array.children) return {};
+        if (!token(p, n, array) || !array.children) return {};
         p += array.span;
         n -= array.span;
         if (!token(p, n, name)) return {};
