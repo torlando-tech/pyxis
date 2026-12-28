@@ -92,18 +92,21 @@ static void formatted_output_labels_bytes() {
 }
 
 static void stored_output_uses_raw_bytes_and_new_key() {
-    FakeStore store;
-    int calls = 0;
-    auto reader = [&](int) -> uint32_t {
-        ++calls;
-        return 257;
-    };
-    const StackTelemetrySample sample = storeStackTelemetry(store, 0, reader);
-    expect_true(sample.bytes == 257, "stored sample was scaled");
-    expect_true(calls == 1, "stored sample was read more than once");
-    expect_true(store.writes == 1, "breadcrumb did not store one value");
-    expect_true(store.written_key == "stack_bytes", "corrected value uses legacy key");
-    expect_true(store.written_value == 257, "stored value is not raw bytes");
+    const uint32_t values[] = {0, 128, 255, 256, 257};
+    for (uint32_t value : values) {
+        FakeStore store;
+        int calls = 0;
+        auto reader = [&](int) -> uint32_t {
+            ++calls;
+            return value;
+        };
+        const StackTelemetrySample sample = storeStackTelemetry(store, 0, reader);
+        expect_true(sample.bytes == value, "stored sample was scaled");
+        expect_true(calls == 1, "stored sample was read more than once");
+        expect_true(store.writes == 1, "breadcrumb did not store one value");
+        expect_true(store.written_key == "stack_bytes", "corrected value uses legacy key");
+        expect_true(store.written_value == value, "stored value is not raw bytes");
+    }
 }
 
 static void persisted_records_distinguish_legacy_scaled_values() {
