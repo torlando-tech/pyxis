@@ -12,6 +12,7 @@
  */
 
 #include "MemoryMonitor.h"
+#include "StackTelemetry.h"
 
 #ifdef MEMORY_INSTRUMENTATION_ENABLED
 
@@ -240,30 +241,31 @@ void MemoryMonitor::logTaskStacks() {
         return;
     }
 
+    // ESP-IDF returns bytes. Sample each task once so the report and warning
+    // paths describe the same high-water mark.
+    uint32_t hwm_bytes[MAX_MONITORED_TASKS] = {};
+    sampleStackHighWaterMarksBytes(
+        hwm_bytes, _task_count, [](size_t i) {
+            return uxTaskGetStackHighWaterMark(_task_registry[i].handle);
+        });
+
     size_t offset = 0;
 
     // Build compact stack report: "task1=Nbytes task2=Nbytes ..."
     offset = snprintf(_stack_buffer, sizeof(_stack_buffer), "[STACK] ");
 
     for (size_t i = 0; i < _task_count && offset < sizeof(_stack_buffer) - 40; i++) {
-        // Get stack high water mark (minimum free stack since task start)
-        // Returns value in words (4 bytes on ESP32)
-        UBaseType_t hwm_words = uxTaskGetStackHighWaterMark(_task_registry[i].handle);
-        uint32_t hwm_bytes = hwm_words * 4;
-
-        offset += snprintf(_stack_buffer + offset, sizeof(_stack_buffer) - offset,
-                           "%s=%u ", _task_registry[i].name, hwm_bytes);
+        offset += formatStackTelemetry(_stack_buffer + offset, sizeof(_stack_buffer) - offset,
+                                       _task_registry[i].name, hwm_bytes[i]);
     }
 
     NOTICE(_stack_buffer);
 
-    // Warn about low stack (less than 256 bytes remaining is dangerous)
+    // Preserve the existing less-than-256-byte warning policy.
     for (size_t i = 0; i < _task_count; i++) {
-        UBaseType_t hwm_words = uxTaskGetStackHighWaterMark(_task_registry[i].handle);
-        uint32_t hwm_bytes = hwm_words * 4;
-        if (hwm_bytes < 256) {
+        if (stackLowWarning(hwm_bytes[i])) {
             WARNINGF("[STACK] Task '%s' stack low: %u bytes remaining",
-                     _task_registry[i].name, hwm_bytes);
+                     _task_registry[i].name, hwm_bytes[i]);
         }
     }
 }

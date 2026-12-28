@@ -26,6 +26,7 @@
 #include <microReticulum/Utilities/OS.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <Instrumentation/StackTelemetry.h>
 #include "UnknownSourceKeyRequest.h"
 #include <cstring>
 #include <new>
@@ -4017,7 +4018,10 @@ static void lxst_breadcrumb(uint8_t step, uint32_t heap) {
     prefs.begin("lxst_dbg", false);
     prefs.putUChar("step", step);
     prefs.putUInt("heap", heap);
-    prefs.putUInt("stack", (unsigned)uxTaskGetStackHighWaterMark(nullptr) * 4);
+    const uint32_t stack_bytes = RNS::Instrumentation::stackHighWaterMarkBytes(
+        nullptr, uxTaskGetStackHighWaterMark);
+    prefs.putUInt("stack", stack_bytes);
+    prefs.putUChar("stack_units", RNS::Instrumentation::STACK_UNITS_BYTES);
     prefs.end();
 }
 
