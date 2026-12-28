@@ -17,43 +17,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  # Eligibility runs trusted main-branch code with no write permissions and
+  # never checks out the triggering commit in this job.
+  verify-publication:
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    env:
-      BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
-
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      approved_sha: ${{ steps.publication.outputs.APPROVED_SHA }}
+      published_ref: ${{ steps.publication.outputs.REF }}
     steps:
-      - name: Checkout exact tested repository
+      - name: Checkout trusted publication verifier
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          submodules: recursive
-          fetch-depth: 0
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Verify exact Test results before publication
         id: publication
         env:
           TESTED_REF: ${{ github.event.workflow_run.head_branch }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 tools/verify_release_publication.py \
             --repository "${{ github.repository }}" \
             --run-id "${{ github.event.workflow_run.id }}" \
-            --expected-sha "$BUILD_SHA" \
+            --expected-sha "$EXPECTED_SHA" \
             --expected-ref "$TESTED_REF"
-          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
           if [[ "$TESTED_REF" == "main" || "$TESTED_REF" == "refs/heads/main" ]]; then
             REF="refs/heads/main"
           else
             TAG="${TESTED_REF#refs/tags/}"
             REF="refs/tags/$TAG"
           fi
+          echo "APPROVED_SHA=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
           echo "REF=$REF" >> "$GITHUB_OUTPUT"
-          echo "PUBLISHED_REF=$REF" >> "$GITHUB_ENV"
+
+  build-and-deploy:
+    needs: verify-publication
+    if: needs.verify-publication.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    env:
+      BUILD_SHA: ${{ needs.verify-publication.outputs.approved_sha }}
+      PUBLISHED_REF: ${{ needs.verify-publication.outputs.published_ref }}
+    steps:
+      - name: Checkout exact approved repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-publication.outputs.approved_sha }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Verify approved checkout
+        run: test "$(git rev-parse HEAD)" = "$BUILD_SHA"
 
       - name: Verify release tag points at current main
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         run: |
           TAG="${PUBLISHED_REF#refs/tags/}"
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -95,7 +123,7 @@ jobs:
       - name: Upload access-controlled crash decoding artifact
         uses: actions/upload-artifact@v4
         with:
-          name: crash-decode-tdeck-release-${{ github.event.workflow_run.head_sha }}
+          name: crash-decode-tdeck-release-${{ needs.verify-publication.outputs.approved_sha }}
           path: |
             .pio/build/tdeck-release/firmware.elf
             .pio/build/tdeck-release/firmware.map
@@ -138,7 +166,7 @@ jobs:
           fi
 
       - name: Generate audited release metadata
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -177,7 +205,7 @@ jobs:
             --version "${VERSION}"
 
       - name: Build Columba-compatible Pyxis package
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -189,7 +217,7 @@ jobs:
             --output "docs/flasher/firmware/pyxis-${VERSION}.pyxis.zip"
 
       - name: Build merged full-flash binary
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -203,7 +231,7 @@ jobs:
             --output "docs/flasher/firmware/pyxis-${VERSION}-merged.bin"
 
       - name: Download existing release assets for GitHub Pages
-        if: steps.publication.outputs.REF == 'refs/heads/main'
+        if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
         run: |
           # Fetch all published releases and download their firmware assets
           # so versioned firmware is available same-origin on GitHub Pages.
@@ -235,7 +263,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate manifest files
-        if: steps.publication.outputs.REF == 'refs/heads/main'
+        if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -274,7 +302,7 @@ jobs:
           EOF
 
       - name: Generate root landing page from README
-        if: steps.publication.outputs.REF == 'refs/heads/main'
+        if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
         run: |
           mkdir -p docs/root
           pip install markdown
@@ -313,7 +341,7 @@ jobs:
           "
 
       - name: Deploy root landing page
-        if: steps.publication.outputs.REF == 'refs/heads/main'
+        if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -321,7 +349,7 @@ jobs:
           keep_files: true
 
       - name: Deploy flasher to GitHub Pages
-        if: steps.publication.outputs.REF == 'refs/heads/main'
+        if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -330,7 +358,7 @@ jobs:
           keep_files: true
 
       - name: Deploy versioned web-flasher assets
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -339,7 +367,7 @@ jobs:
           keep_files: true
 
       - name: Create GitHub Release
-        if: startsWith(steps.publication.outputs.REF, 'refs/tags/')
+        if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.VERSION }}
