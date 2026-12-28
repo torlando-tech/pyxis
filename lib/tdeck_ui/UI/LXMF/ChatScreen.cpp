@@ -747,7 +747,7 @@ lv_obj_t* ChatScreen::create_message_bubble(const MessageItem& item) {
     return row;
 }
 
-void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
+bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     LVGL_LOCK();
     MessageItem item;
     item.message_hash = message.hash();
@@ -808,7 +808,7 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     if (!was_newest && evicted_history == 0) {
         // Keep the older viewport stable. The live hash remains in the complete
         // index and is reachable by paging toward the newest end.
-        return;
+        return false;
     }
 
     if (was_newest) {
@@ -836,6 +836,7 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             lv_obj_scroll_to_y(_message_list, old_scroll_y, LV_ANIM_OFF);
         }
     }
+    return was_newest;
 }
 
 void ChatScreen::update_message_status(const Bytes& message_hash, bool delivered) {

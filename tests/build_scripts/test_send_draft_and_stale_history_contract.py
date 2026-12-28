@@ -130,7 +130,7 @@ def test_prepared_count_recorded_and_reset():
     refresh_body = function_body(
         source,
         "void ChatScreen::refresh()",
-        "void ChatScreen::add_message(",
+        "bool ChatScreen::add_message(",
     )
     assert "_prepared_message_count = 0" in refresh_body
 

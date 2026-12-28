@@ -65,7 +65,7 @@ def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     load = function_body(source, "void ChatScreen::load_more_messages(", "void ChatScreen::scroll_to_bottom()")
     add = function_body(
         source,
-        "void ChatScreen::add_message(",
+        "bool ChatScreen::add_message(",
         "void ChatScreen::update_message_status(",
     )
     on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
@@ -85,6 +85,20 @@ def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     assert "::LXMF::MAX_MESSAGES_PER_CONVERSATION" in add
     assert "_fill_generation++" in add
     assert "_window.find_row" in source
+
+
+def test_add_message_reports_only_actual_row_rendering():
+    source = CHAT_CPP.read_text()
+    header = CHAT_H.read_text()
+    add = function_body(
+        source,
+        "bool ChatScreen::add_message(",
+        "void ChatScreen::update_message_status(",
+    )
+
+    assert "bool add_message(const ::LXMF::LXMessage& message, bool outgoing);" in header
+    assert "return false;" in add
+    assert "return was_newest;" in add
 
 
 def test_show_resolves_hidden_layout_before_presenting_newest_message():
