@@ -17,6 +17,35 @@ endif()
 
 add_subdirectory(${MICROLXMF_BRIDGE_DIR} microlxmf-bridge)
 
+# Keep the existing MicroLXMFLib and microReticulum targets unsanitized so the
+# telemetry and conversation-list benchmark baselines remain comparable. Build
+# a receive-only copy of the pinned microLXMF objects with ASan/UBSan instead.
+# microReticulum, header-only ArduinoJson/MsgPack/microStore, and C bz2/tlsf
+# objects are not separately instrumented; ASan/LSan still checks allocations.
+if(TARGET microReticulum)
+    set(PYXIS_RECEIVE_RETICULUM_TARGET microReticulum)
+elseif(TARGET ReticulumStatic)
+    set(PYXIS_RECEIVE_RETICULUM_TARGET ReticulumStatic)
+else()
+    message(FATAL_ERROR "microReticulum did not expose a supported CMake target")
+endif()
+file(GLOB_RECURSE MICROLXMF_RECEIVE_SOURCES ${MICROLXMF_SRC}/LXMF/*.cpp)
+add_library(MicroLXMFLibReceive STATIC ${MICROLXMF_RECEIVE_SOURCES})
+target_include_directories(MicroLXMFLibReceive PUBLIC ${MICROLXMF_SRC})
+target_link_libraries(MicroLXMFLibReceive PUBLIC
+    ${PYXIS_RECEIVE_RETICULUM_TARGET}
+    ArduinoJson
+    MsgPack
+)
+target_compile_options(MicroLXMFLibReceive PRIVATE
+    -fexceptions
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+)
+target_link_options(MicroLXMFLibReceive INTERFACE
+    -fsanitize=address,undefined
+)
+
 add_executable(test_pyxis_telemetry_field
     test_telemetry_field_roundtrip.cpp
     ${PYXIS_ROOT}/lib/tdeck_ui/Telemetry/LocationTelemetryCodec.cpp
@@ -39,6 +68,28 @@ target_compile_options(test_pyxis_telemetry_field PRIVATE
     -fno-omit-frame-pointer
 )
 target_link_options(test_pyxis_telemetry_field PRIVATE
+    -fsanitize=address,undefined
+)
+
+add_executable(test_pyxis_receive_roundtrip
+    test_receive_roundtrip.cpp
+)
+target_link_libraries(test_pyxis_receive_roundtrip PRIVATE MicroLXMFLibReceive)
+target_compile_definitions(test_pyxis_receive_roundtrip PRIVATE
+    MICROLXMF_NATIVE=1
+    NATIVE=1
+)
+target_compile_options(test_pyxis_receive_roundtrip PRIVATE
+    -fexceptions
+    -Wall -Wextra
+    -Wno-unused-parameter
+    -Wno-unused-variable
+    -Wno-cpp
+    -Wno-missing-field-initializers
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+)
+target_link_options(test_pyxis_receive_roundtrip PRIVATE
     -fsanitize=address,undefined
 )
 
