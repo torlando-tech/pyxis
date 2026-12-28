@@ -94,7 +94,7 @@ def test_send_path_records_submitted_text_in_lock_section():
     assert "send_message(_current_peer_hash, content)" in ui_body
 
 
-def test_same_peer_reopen_checks_live_message_count():
+def test_same_peer_reopen_checks_live_message_index():
     source = chat_source()
     body = function_body(
         source,
@@ -105,8 +105,9 @@ def test_same_peer_reopen_checks_live_message_count():
         "load_conversation() same-peer early-return must compare the store's "
         "live conversation count against the prepared count"
     )
-    assert "get_messages_for_conversation(peer_hash).size()" in body, (
-        "the staleness check must use the in-memory index (no LittleFS)"
+    assert "live_hashes == _all_message_hashes" in body, (
+        "the staleness check must compare complete hashes, including when "
+        "storage retention keeps the live count unchanged"
     )
 
 

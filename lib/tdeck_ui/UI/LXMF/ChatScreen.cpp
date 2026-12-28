@@ -180,8 +180,10 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
     // fall through to the peer-change path, which resets the list and
     // re-arms prepare_conversation() so the main loop re-gathers off-lock.
     if (_peer_hash == peer_hash && _prepared_peer_hash == peer_hash) {
-        size_t live_count = store.get_messages_for_conversation(peer_hash).size();
-        if (live_count == _prepared_message_count) {
+        const std::vector<Bytes> live_hashes =
+            store.get_messages_for_conversation(peer_hash);
+        if (live_hashes.size() == _prepared_message_count &&
+            live_hashes == _all_message_hashes) {
             return;
         }
         INFO("Same-peer re-open: new message(s) since prepare; re-gathering");
@@ -757,7 +759,6 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     item.outgoing = outgoing;
     item.delivered = false;
     item.failed = false;
-    item.history_index = _all_message_hashes.size();
 
     lv_obj_update_layout(_message_list);
     const lv_coord_t old_scroll_y = lv_obj_get_scroll_y(_message_list);
@@ -787,21 +788,40 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     }
 
     _all_message_hashes.push_back(item.message_hash);
-    const bool was_newest = _window.history_appended();
-    if (!was_newest) {
+    // save_message() has already applied microLXMF's hard-cap eviction before
+    // this UI commit. Mirror that exact retention in the complete UI index;
+    // ChatWindow also removes any rendered rows for hashes evicted by storage.
+    size_t evicted_history = 0;
+    std::vector<lv_obj_t*> history_evicted_rows;
+    const bool was_newest = _window.history_appended(
+        ::LXMF::MAX_MESSAGES_PER_CONVERSATION, &evicted_history,
+        &history_evicted_rows);
+    if (evicted_history > 0) {
+        _all_message_hashes.erase(
+            _all_message_hashes.begin(),
+            _all_message_hashes.begin() + evicted_history);
+    }
+    item.history_index = _all_message_hashes.size() - 1;
+    for (lv_obj_t* evicted_row : history_evicted_rows) {
+        lv_obj_del(evicted_row);
+    }
+    if (!was_newest && evicted_history == 0) {
         // Keep the older viewport stable. The live hash remains in the complete
         // index and is reachable by paging toward the newest end.
         return;
     }
 
-    lv_obj_t* row = create_message_bubble(item);
-    lv_obj_t* evicted_row = nullptr;
-    if (_window.push_back(item, row, &evicted_row) && evicted_row) {
-        lv_obj_del(evicted_row);
+    if (was_newest) {
+        lv_obj_t* row = create_message_bubble(item);
+        lv_obj_t* evicted_row = nullptr;
+        if (_window.push_back(item, row, &evicted_row) && evicted_row) {
+            lv_obj_del(evicted_row);
+        }
     }
 
     lv_obj_update_layout(_message_list);
-    if (was_at_bottom || _keep_bottom_during_background_fill.load()) {
+    if (was_newest &&
+        (was_at_bottom || _keep_bottom_during_background_fill.load())) {
         scroll_to_bottom();
     } else {
         lv_obj_t* current_anchor = nullptr;

@@ -67,3 +67,25 @@ option(BENCH_INDEX_ACCESSORS "pin supports in-memory preview accessors" OFF)
 if(BENCH_INDEX_ACCESSORS)
     target_compile_definitions(bench_conversation_list_load PRIVATE BENCH_INDEX_ACCESSORS=1)
 endif()
+
+# Drives 1,000 real MessageStore saves through the same ChatWindow production
+# helper used by ChatScreen. The native adapter replaces only LVGL row objects.
+add_executable(test_chat_history_retention
+    test_chat_history_retention.cpp
+)
+target_link_libraries(test_chat_history_retention PRIVATE MicroLXMFLib Threads::Threads)
+target_include_directories(test_chat_history_retention PRIVATE
+    ${PYXIS_ROOT}/lib/tdeck_ui/UI/LXMF
+)
+target_compile_definitions(test_chat_history_retention PRIVATE
+    MICROLXMF_NATIVE=1
+    NATIVE=1
+)
+target_compile_options(test_chat_history_retention PRIVATE
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+)
+target_link_options(test_chat_history_retention PRIVATE
+    -fsanitize=address,undefined
+)

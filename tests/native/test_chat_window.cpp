@@ -34,9 +34,12 @@ void beginTest() {
 
 struct Harness {
     std::vector<Item> stored;
+    std::vector<Item> retained;
     Window window{50};
     std::set<int> live_rows;
     std::set<std::size_t> skipped;
+    std::set<std::size_t> evicted_hashes;
+    std::size_t next_hash = 100;
 
     void pushBack(const Item& item) {
         if (skipped.count(item.history_index)) {
@@ -69,6 +72,8 @@ struct Harness {
         for (std::size_t i = 0; i < count; ++i) {
             stored.push_back(Item{i, i, false});
         }
+        next_hash = count;
+        retained = stored;
         resetNewest();
     }
 
@@ -110,10 +115,43 @@ struct Harness {
     }
 
     bool liveArrival() {
-        const std::size_t index = stored.size();
+        const std::size_t index = next_hash++;
         Item item{index, index, false};
         stored.push_back(item);
-        const bool was_newest = window.history_appended();
+        std::size_t evicted = 0;
+        const bool was_newest = window.history_appended(stored.size(), &evicted);
+        CHECK(evicted == 0);
+        if (was_newest) {
+            pushBack(item);
+        }
+        return was_newest;
+    }
+
+    bool liveArrivalBounded(std::size_t retention) {
+        Item item{next_hash, next_hash, false};
+        ++next_hash;
+        stored.push_back(item);
+        retained.push_back(item);
+        if (retained.size() > retention) {
+            evicted_hashes.insert(retained.front().message_hash);
+            retained.erase(retained.begin());
+        }
+
+        std::vector<int> evicted_rows;
+        std::size_t evicted_count = 0;
+        const bool was_newest = window.history_appended(
+            retention, &evicted_count, &evicted_rows);
+        if (evicted_count > 0) {
+            stored.erase(stored.begin(), stored.begin() + evicted_count);
+            for (auto& old : stored) {
+                old.history_index -= evicted_count;
+            }
+        }
+        for (int row : evicted_rows) {
+            live_rows.erase(row);
+        }
+        item.history_index = stored.size() - 1;
+        stored.back().history_index = item.history_index;
         if (was_newest) {
             pushBack(item);
         }
@@ -241,6 +279,63 @@ void skippedMetadataPreservesReadableHistory() {
     CHECK(harness.stored.size() == 100);
 }
 
+void storageRetentionBoundsLiveIndex() {
+    beginTest();
+    Harness harness;
+    for (int i = 0; i < 900; ++i) {
+        harness.liveArrivalBounded(256);
+    }
+    std::cout << "retention: arrivals=1000 stored=" << harness.retained.size()
+              << " ui_index=" << harness.stored.size()
+              << " window_all=" << harness.window.all_count()
+              << " live_rows=" << harness.live_rows.size()
+              << " deque=" << harness.window.size()
+              << " hash_map=" << harness.window.row_count() << '\n';
+    CHECK(harness.retained.size() == 256);
+    CHECK(harness.stored.size() == 256);
+    CHECK(harness.window.all_count() == 256);
+    CHECK(harness.window.size() == 50);
+    CHECK(harness.window.row_count() == 50);
+    harness.checkCounts();
+    for (std::size_t hash : harness.evicted_hashes) {
+        CHECK(!harness.window.rows().count(hash));
+        for (const auto& item : harness.window.messages()) {
+            CHECK(item.message_hash != hash);
+        }
+    }
+
+    // Page into older history, then arrive once at the storage cap. The
+    // surviving anchor row remains available for ChatScreen's scroll restore.
+    for (int page = 0; page < 5; ++page) {
+        CHECK(harness.olderPage());
+    }
+    const std::size_t anchor = harness.window.messages().back().message_hash;
+    CHECK(!harness.liveArrivalBounded(256));
+    int row = -1;
+    CHECK(harness.window.find_row(anchor, row));
+    harness.checkCounts();
+    CHECK(harness.stored.size() == harness.retained.size());
+
+    // Continue arriving while paged away from the live end. Eventually the
+    // old rendered rows are evicted, but the retained index remains usable and
+    // paging toward the newest end restores the live tail.
+    for (int i = 0; i < 300; ++i) {
+        harness.liveArrivalBounded(256);
+        harness.checkCounts();
+    }
+    CHECK(harness.stored.size() == 256);
+    CHECK(harness.retained.size() == 256);
+    while (!harness.window.at_newest()) {
+        CHECK(harness.newerPage());
+        harness.checkCounts();
+    }
+    CHECK(harness.window.messages().back().message_hash ==
+          harness.stored.back().message_hash);
+    for (std::size_t hash : harness.evicted_hashes) {
+        CHECK(!harness.window.rows().count(hash));
+    }
+}
+
 void peerSwitchAndStatusLookup() {
     beginTest();
     Harness harness;
@@ -278,6 +373,7 @@ int main() {
     repeatedOlderPagesAndReturnToNewest();
     liveArrivalDuringPagingStaysBounded();
     skippedMetadataPreservesReadableHistory();
+    storageRetentionBoundsLiveIndex();
     peerSwitchAndStatusLookup();
     std::cout << "chat window: " << tests_run << " tests passed, 0 failed\n";
     return 0;

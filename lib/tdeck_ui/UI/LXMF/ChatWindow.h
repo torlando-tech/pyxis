@@ -7,6 +7,7 @@
 #include <map>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Pyxis {
 namespace Chat {
@@ -58,13 +59,43 @@ public:
         _all_count = all_count;
     }
 
-    // Add one hash to the complete history. Returns whether the rendered
+    // Add one hash to the complete history, evicting the oldest hashes when
+    // the storage-backed index exceeds retention. Returns whether the rendered
     // window was already at the newest end; only that case extends its range.
-    bool history_appended() {
+    // Any rendered rows belonging to evicted hashes are removed from both the
+    // deque and row map and returned to the caller for LVGL deletion.
+    bool history_appended(size_t retention, size_t* evicted_count = nullptr,
+                          std::vector<Row>* evicted_rows = nullptr) {
         const bool was_newest = at_newest();
         ++_all_count;
         if (was_newest) {
             ++_end;
+        }
+
+        size_t evicted = 0;
+        if (_all_count > retention) {
+            evicted = _all_count - retention;
+            for (auto it = _messages.begin(); it != _messages.end();) {
+                if (it->history_index < evicted) {
+                    auto row_it = _rows.find(it->message_hash);
+                    if (row_it != _rows.end()) {
+                        if (evicted_rows) {
+                            evicted_rows->push_back(row_it->second);
+                        }
+                        _rows.erase(row_it);
+                    }
+                    it = _messages.erase(it);
+                } else {
+                    it->history_index -= evicted;
+                    ++it;
+                }
+            }
+            _start = _start > evicted ? _start - evicted : 0;
+            _end = _end > evicted ? _end - evicted : 0;
+            _all_count -= evicted;
+        }
+        if (evicted_count) {
+            *evicted_count = evicted;
         }
         return was_newest;
     }

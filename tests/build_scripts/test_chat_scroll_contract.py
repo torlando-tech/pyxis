@@ -82,6 +82,7 @@ def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     assert "_bg_fill_reverse.store(true)" in on_scroll
     assert "_all_message_hashes.push_back" in add
     assert "_window.history_appended" in add
+    assert "::LXMF::MAX_MESSAGES_PER_CONVERSATION" in add
     assert "_fill_generation++" in add
     assert "_window.find_row" in source
 

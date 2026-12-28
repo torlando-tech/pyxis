@@ -265,8 +265,9 @@ private:
     String _pending_copy_text;
 
     // Pagination state for infinite scroll. _window owns only rendered rows;
-    // _all_message_hashes retains the complete conversation index.
-    std::vector<RNS::Bytes> _all_message_hashes;  // All message hashes in conversation
+    // _all_message_hashes mirrors the storage-backed conversation index and is
+    // bounded by microLXMF's hard-cap retention.
+    std::vector<RNS::Bytes> _all_message_hashes;  // Retained message hashes in conversation
     // refresh() renders only INITIAL_RENDER messages synchronously (fast open);
     // tick_background_fill() then streams the rest of the first page in,
     // BG_FILL_BATCH at a time on the main loop. This keeps the per-step
