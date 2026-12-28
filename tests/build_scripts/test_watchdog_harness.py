@@ -26,7 +26,7 @@ RX_PREFIX_BYTES = 32
 def make_rx_line(content=b"echo: ok", *, sequence=1, epoch=1, req=1,
                  crc32=None, stages="callback_entry,received,saved,rendered",
                  byte_length=None, prefix_bytes=None, truncated=None,
-                 include_content=True, omit_fields=()):
+                 include_content=True, omit_fields=(), stage_memory=None):
     if isinstance(content, str):
         content = content.encode("ascii")
     length = len(content) if byte_length is None else byte_length
@@ -43,6 +43,8 @@ def make_rx_line(content=b"echo: ok", *, sequence=1, epoch=1, req=1,
         "ram_largest=500", "psram_free=2000", "psram_largest=1000",
         "stack_bytes=256", "lvgl_stack_bytes=512", "loop=7",
     ]
+    if stage_memory is not None:
+        tokens.append(f"stage_memory={stage_memory}")
     tokens = [token for token in tokens
               if token.split("=", 1)[0] not in omit_fields]
     line = "T:RXMSG src=peer"
@@ -347,6 +349,30 @@ def test_rx_record_parser_checks_short_checksum_and_bounded_prefix():
         expected_crc32=zlib.crc32(body), expected_prefix=body,
     )
     assert HARNESS.rx_record_durable(record)
+
+
+def test_rx_record_parser_preserves_per_stage_memory_samples():
+    stage_memory = (
+        "callback_entry:1000,500,2000,1000,256,512;"
+        "save_begin:900,450,1900,950,250,500;"
+        "rendered:800,400,1800,900,240,480"
+    )
+    record = HARNESS.parse_rx_record(make_rx_line(
+        b"echo: ok", stage_memory=stage_memory
+    ))
+
+    assert record is not None
+    assert record["stage_memory"]["callback_entry"]["ram_free"] == 1000
+    assert record["stage_memory"]["save_begin"]["ram_free"] == 900
+    assert record["stage_memory"]["rendered"]["ram_free"] == 800
+    assert record["stage_memory"]["rendered"]["lvgl_stack_bytes"] == 480
+
+
+def test_receive_records_retain_memory_by_stage_identifier():
+    source = (REPO_ROOT / "src/main.cpp").read_text()
+    assert "TestMemorySample stage_memory[TEST_RX_STAGE_COUNT];" in source
+    assert "entry->stage_memory[stage] = test_memory_sample();" in source
+    assert "stage_memory=" in source
 
 
 def test_rx_record_parser_rejects_wrong_checksum_and_truncated_lines():

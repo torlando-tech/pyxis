@@ -2225,6 +2225,7 @@ static TestSentEntry* test_sent_find(const RNS::Bytes& hash) {
     return nullptr;
 }
 
+static const size_t TEST_RX_STAGE_COUNT = 8;
 struct TestRxEntry {
     char source[33];
     TestPayloadRecord payload;
@@ -2236,6 +2237,7 @@ struct TestRxEntry {
     uint32_t ui_elapsed_ms;
     uint8_t loop_step;
     TestMemorySample memory;
+    TestMemorySample stage_memory[TEST_RX_STAGE_COUNT];
     bool in_use;
 };
 static const size_t TEST_RX_RING = 32;
@@ -2261,6 +2263,7 @@ uint32_t pyxis_test_hook_begin_rx(const ::LXMF::LXMessage& msg) {
     entry.callback_elapsed_ms = 0;
     entry.loop_step = loop_step;
     entry.memory = test_memory_sample();
+    entry.stage_memory[PYXIS_TEST_STAGE_CALLBACK_ENTRY] = entry.memory;
     test_rx_head = (test_rx_head + 1) % TEST_RX_RING;
     if (test_rx_count < TEST_RX_RING) ++test_rx_count;
     return sequence;
@@ -2292,7 +2295,8 @@ void pyxis_test_hook_record_stage(uint32_t sequence, PyxisTestHookStage stage,
     if (stage == PYXIS_TEST_STAGE_RENDERED) entry->ui_elapsed_ms = elapsed_ms;
     entry->stages |= static_cast<uint8_t>(1U << static_cast<uint8_t>(stage));
     entry->loop_step = loop_step;
-    entry->memory = test_memory_sample();
+    entry->stage_memory[stage] = test_memory_sample();
+    entry->memory = entry->stage_memory[stage];
 }
 
 void pyxis_test_hook_record_rx(const ::LXMF::LXMessage& msg) {
@@ -2349,6 +2353,31 @@ static void test_print_stages(uint8_t stages) {
         if (!first) Serial.print(',');
         Serial.print(test_stage_names[i]);
         first = false;
+    }
+    if (first) Serial.print("none");
+}
+
+static void test_print_stage_memory(const TestRxEntry& entry) {
+    Serial.print(" stage_memory=");
+    bool first = true;
+    for (uint8_t i = 0; i < TEST_RX_STAGE_COUNT; ++i) {
+        if (!(entry.stages & (1U << i))) continue;
+        if (!first) Serial.print(';');
+        first = false;
+        const TestMemorySample& sample = entry.stage_memory[i];
+        Serial.print(test_stage_names[i]);
+        Serial.print(':');
+        Serial.print(static_cast<unsigned>(sample.internal_free));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.internal_largest));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.psram_free));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.psram_largest));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.loop_stack_bytes));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.lvgl_stack_bytes));
     }
     if (first) Serial.print("none");
 }
@@ -2416,6 +2445,7 @@ static void test_print_rx_entry(const TestRxEntry& entry, uint32_t request) {
     Serial.print(static_cast<unsigned>(entry.memory.loop_stack_bytes));
     Serial.print(" lvgl_stack_bytes=");
     Serial.print(static_cast<unsigned>(entry.memory.lvgl_stack_bytes));
+    test_print_stage_memory(entry);
     Serial.print(" loop=");
     Serial.println(static_cast<unsigned>(entry.loop_step));
 }

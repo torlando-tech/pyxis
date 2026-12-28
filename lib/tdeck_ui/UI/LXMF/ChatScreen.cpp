@@ -615,7 +615,7 @@ void ChatScreen::create_message_bubble(const MessageItem& item) {
     }
 }
 
-void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
+bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     LVGL_LOCK();
     MessageItem item;
     item.message_hash = message.hash();
@@ -644,6 +644,7 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
 
     // Scroll to bottom
     lv_obj_scroll_to_y(_message_list, LV_COORD_MAX, LV_ANIM_ON);
+    return true;
 }
 
 void ChatScreen::update_message_status(const Bytes& message_hash, bool delivered) {

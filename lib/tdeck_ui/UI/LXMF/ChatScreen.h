@@ -102,8 +102,9 @@ public:
      * Add a new message to the chat
      * @param message LXMF message to add
      * @param outgoing true if message is outgoing
+     * @return true when a row was rendered immediately
      */
-    void add_message(const ::LXMF::LXMessage& message, bool outgoing);
+    bool add_message(const ::LXMF::LXMessage& message, bool outgoing);
 
     /**
      * Clear the composer text input and refocus it. Called from the main

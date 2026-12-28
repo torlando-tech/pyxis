@@ -2018,9 +2018,10 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Update UI if we're viewing this conversation
     bool viewing_this_chat = (_navigation.current() == Route::CHAT && _current_peer_hash == message.source_hash());
     if (viewing_this_chat) {
-        _chat_screen->add_message(message, false);
 #ifdef PYXIS_TEST_HOOKS
-        test_rendered = true;
+        test_rendered = _chat_screen->add_message(message, false);
+#else
+        _chat_screen->add_message(message, false);
 #endif
         // The user is watching this conversation land, so it's read.
         // Defers the index commit to UIManager::update() like the
