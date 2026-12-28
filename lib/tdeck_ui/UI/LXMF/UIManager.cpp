@@ -2007,6 +2007,7 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Take the LVGL lock now for the UI-touching code below.
 #ifdef PYXIS_TEST_HOOKS
     const uint32_t test_ui_started_ms = millis();
+    bool test_rendered = false;
 #endif
     LVGL_LOCK();
 
@@ -2014,6 +2015,9 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     bool viewing_this_chat = (_navigation.current() == Route::CHAT && _current_peer_hash == message.source_hash());
     if (viewing_this_chat) {
         _chat_screen->add_message(message, false);
+#ifdef PYXIS_TEST_HOOKS
+        test_rendered = true;
+#endif
         // The user is watching this conversation land, so it's read.
         // Defers the index commit to UIManager::update() like the
         // click-path badge clear.
@@ -2039,8 +2043,12 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
 
     INFO("  Message processed");
 #ifdef PYXIS_TEST_HOOKS
-    pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_RENDERED,
-                                 millis() - test_ui_started_ms);
+    // A deferred conversation-list refresh is not a render. Leave the stage
+    // unset rather than reporting work that has only been queued.
+    if (test_rendered) {
+        pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_RENDERED,
+                                     millis() - test_ui_started_ms);
+    }
 #endif
 }
 

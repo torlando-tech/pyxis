@@ -117,7 +117,10 @@ class FakeSerial:
             request = data.split()[1] if len(data.split()) > 1 else b"0"
             request = request.decode("ascii").strip()
             if isinstance(self.tdeck.rx_script, list):
-                for line in self.tdeck.rx_script:
+                script = self.tdeck.rx_script
+                if script and isinstance(script[0], list):
+                    script = script.pop(0)
+                for line in script:
                     self.tdeck._line_q.put(
                         line.replace("{req}", request) if isinstance(line, str) else line
                     )
@@ -381,6 +384,21 @@ def test_rx_poll_handles_wrap_and_stale_replies():
     assert record["epoch"] == 2
     assert clock.now < 0.05
     assert tdeck.ser.rx_writes == 1
+
+
+def test_rx_poll_retries_a_late_echo_with_a_fresh_request():
+    clock = FakeClock()
+    tdeck = FakeTDeck(clock, rx_script=[
+        [rx_header(0, epoch=2, req="{req}")],
+        [rx_header(1, epoch=2, req="{req}"),
+         make_rx_line(b"echo: late", epoch=2, req="{req}")],
+    ])
+    with patch.object(HARNESS, "time", clock):
+        result = HARNESS.poll_tdeck_rx(tdeck, "echo: late", timeout=3.0)
+
+    assert result is not None
+    assert HARNESS.parse_rx_record(result)["content"] == "echo: late"
+    assert tdeck.ser.rx_writes == 2
 
 
 def test_rx_poll_ignores_stale_record_after_current_header():

@@ -613,10 +613,6 @@ def poll_tdeck_rx(t, expected_substring, timeout=60, *, expected_length=None,
     _rx_request_counter += 1
     request = _rx_request_counter
     deadline = time.time() + timeout
-    t.drain_lines()
-    log("HARNESS-TX", f"T:RX {request}")
-    t.ser.write(f"T:RX {request}\n".encode("ascii"))
-    t.ser.flush()
 
     def matching_header(line):
         if line.startswith("T:ERR"):
@@ -629,6 +625,13 @@ def poll_tdeck_rx(t, expected_substring, timeout=60, *, expected_length=None,
                 (header["request"] == 0 and header["epoch"] == 0))
 
     while time.time() < deadline:
+        # Every unsuccessful dump gets a fresh request. A late echo may arrive
+        # after the first response, and waiting for another header alone would
+        # never ask the device to dump it.
+        t.drain_lines()
+        log("HARNESS-TX", f"T:RX {request}")
+        t.ser.write(f"T:RX {request}\n".encode("ascii"))
+        t.ser.flush()
         remaining = deadline - time.time()
         if remaining <= 0:
             break
@@ -864,8 +867,9 @@ def main():
                 lambda L: "Echo resource compression=" in L,
                 timeout=20,
             )
-            compression_ok = True
-            if compression_line is None:
+            compression_skipped = compression_line is None
+            compression_ok = not compression_skipped
+            if compression_skipped:
                 log("HARNESS", "SKIP [bz2-probe]: peer compression mode unavailable")
             elif "compression=bz2" not in compression_line:
                 compression_ok = False
@@ -878,17 +882,27 @@ def main():
                 expected_crc32=bz2_crc, expected_prefix=bz2_bytes[:RX_PREFIX_BYTES],
             )
             record = parse_rx_record(rx) if rx else None
-            if (compression_ok and record is not None and not record["legacy"]
-                    and rx_record_durable(record)):
+            record_valid = (record is not None and not record["legacy"]
+                            and rx_record_durable(record))
+            if compression_skipped:
+                if record_valid:
+                    log("HARNESS", "SKIP [bz2-probe]: bounded record validated; "
+                                   "compression mode unavailable")
+                else:
+                    log("HARNESS", f"FAIL [bz2-probe]: no valid durable bounded record "
+                                   f"(got {rx!r}) — check decompression/persistence")
+                    fails += 1
+            elif not compression_ok:
+                fails += 1
+            elif record_valid:
                 log("HARNESS", f"PASS [bz2-probe]: bounded decompressed record "
                                f"bytes={record['byte_length']} "
                                f"crc32={record['crc32']:08x} "
                                f"prefix_bytes={len(record['prefix'])}")
                 successes += 1
             else:
-                if compression_ok:
-                    log("HARNESS", f"FAIL [bz2-probe]: no valid durable bounded record "
-                                   f"(got {rx!r}) — check decompression/persistence")
+                log("HARNESS", f"FAIL [bz2-probe]: no valid durable bounded record "
+                               f"(got {rx!r}) — check decompression/persistence")
                 fails += 1
             loop_records = poll_tdeck_loop(t, timeout=10)
             if not loop_records:

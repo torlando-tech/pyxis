@@ -61,7 +61,9 @@ The stage mask distinguishes `callback_entry`, `received`, `telemetry_only`,
 `save_failed`, `saved`, `rendered`, `save_begin`, and `save_end`. `saved` is
 the durable-success stage; a record with `save_failed` is never durable even
 if it also has `received`. `telemetry_only` returns before persistence or UI
-rendering. `callback_ms`, `save_ms`, and `ui_ms` are elapsed milliseconds.
+rendering. `rendered` is recorded only for an immediate visible-chat update;
+a deferred conversation-list refresh is not reported as rendered.
+`callback_ms`, `save_ms`, and `ui_ms` are elapsed milliseconds.
 `ram_free`/`ram_largest` and `psram_free`/`psram_largest` are bytes;
 `stack_bytes` and `lvgl_stack_bytes` are raw ESP-IDF stack high-water-mark
 bytes (not scaled words). `loop` reuses the main-loop step number, and the
