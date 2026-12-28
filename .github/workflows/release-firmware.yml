@@ -341,8 +341,30 @@ jobs:
           pathlib.Path('docs/root/index.html').write_text(html)
           "
 
+      # Retries start a fresh clone of the latest gh-pages branch. The final
+      # attempt fails the job if all writes fail, so publication cannot be masked.
       - name: Deploy root landing page
         if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
+        id: deploy-root
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/root
+          keep_files: true
+
+      - name: Retry root landing page deployment
+        if: steps.deploy-root.outcome == 'failure'
+        id: deploy-root-retry
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/root
+          keep_files: true
+
+      - name: Final root landing page deployment attempt
+        if: steps.deploy-root.outcome == 'failure' && steps.deploy-root-retry.outcome == 'failure'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -351,6 +373,28 @@ jobs:
 
       - name: Deploy flasher to GitHub Pages
         if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'
+        id: deploy-flasher
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/flasher
+          destination_dir: flasher
+          keep_files: true
+
+      - name: Retry flasher deployment
+        if: steps.deploy-flasher.outcome == 'failure'
+        id: deploy-flasher-retry
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/flasher
+          destination_dir: flasher
+          keep_files: true
+
+      - name: Final flasher deployment attempt
+        if: steps.deploy-flasher.outcome == 'failure' && steps.deploy-flasher-retry.outcome == 'failure'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -360,6 +404,28 @@ jobs:
 
       - name: Deploy versioned web-flasher assets
         if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')
+        id: deploy-versioned
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/flasher/firmware/releases/${{ steps.version.outputs.VERSION }}
+          destination_dir: flasher/firmware/releases/${{ steps.version.outputs.VERSION }}
+          keep_files: true
+
+      - name: Retry versioned web-flasher deployment
+        if: steps.deploy-versioned.outcome == 'failure'
+        id: deploy-versioned-retry
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs/flasher/firmware/releases/${{ steps.version.outputs.VERSION }}
+          destination_dir: flasher/firmware/releases/${{ steps.version.outputs.VERSION }}
+          keep_files: true
+
+      - name: Final versioned web-flasher deployment attempt
+        if: steps.deploy-versioned.outcome == 'failure' && steps.deploy-versioned-retry.outcome == 'failure'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
