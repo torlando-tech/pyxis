@@ -22,7 +22,7 @@ namespace LXMF {
 ChatScreen::ChatScreen(lv_obj_t* parent)
     : _screen(nullptr), _header(nullptr), _message_list(nullptr), _input_area(nullptr),
       _text_area(nullptr), _btn_send(nullptr), _btn_back(nullptr), _btn_call(nullptr),
-      _btn_location(nullptr), _message_store(nullptr), _display_start_idx(0), _loading_more(false) {
+      _btn_location(nullptr), _message_store(nullptr), _loading_more(false) {
     LVGL_LOCK();
 
     // Create screen object
@@ -196,8 +196,9 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
     // re-arms the fill for the new peer once its metadata is gathered.
     if (_bg_fill_active.exchange(false)) {
         _keep_bottom_during_background_fill.store(false);
-        _bg_fill_target = _display_start_idx;  // fill is a no-op now
+        _bg_fill_target = _window.start();  // fill is a no-op now
     }
+    _bg_fill_reverse.store(false);
 
     // LVGL-task side of a conversation open: navigation + list reset only.
     // The store reads (identity recall, display name, message index, per-
@@ -218,10 +219,8 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
     // Clear existing messages and row tracking (rows are rebuilt by
     // prepare_conversation()'s commit once the metadata is gathered).
     lv_obj_clean(_message_list);
-    _messages.clear();
-    _message_rows.clear();
+    _window.clear();
     _all_message_hashes.clear();
-    _display_start_idx = 0;
 
     // Header shows the truncated hash immediately; prepare_conversation()
     // upgrades it to the resolved display name once recall completes.
@@ -341,18 +340,27 @@ void ChatScreen::prepare_conversation() {
             lv_label_set_text(label_peer, peer_name.c_str());
         }
         _all_message_hashes = std::move(all_hashes);
+        // A re-prepare replaces the rendered window, but never the complete
+        // stored history index. Reset the row containers before rebuilding.
+        lv_obj_clean(_message_list);
+        _window.reset(_all_message_hashes.size(), items.size());
         for (const auto& item : items) {
-            _messages.push_back(item);
-            create_message_bubble(item);
+            lv_obj_t* row = create_message_bubble(item);
+            lv_obj_t* evicted_row = nullptr;
+            if (_window.push_back(item, row, &evicted_row) && evicted_row) {
+                lv_obj_del(evicted_row);
+            }
         }
-        _display_start_idx = display_start_idx;
+        _window.set_range(display_start_idx, _all_message_hashes.size(),
+                          _all_message_hashes.size());
 
         // Queue the rest of the first page to stream in on the main loop. Set
         // the target before activating so tick sees a consistent target.
         _bg_fill_target = (_all_message_hashes.size() > MESSAGES_PER_PAGE)
                               ? _all_message_hashes.size() - MESSAGES_PER_PAGE
                               : 0;
-        const bool initial_fill_active = _display_start_idx > _bg_fill_target;
+        const bool initial_fill_active = _window.start() > _bg_fill_target;
+        _bg_fill_reverse.store(false);
         _keep_bottom_during_background_fill.store(initial_fill_active);
         _bg_fill_active.store(initial_fill_active);
         // The commit rebuilt the list; any in-flight fill batch is stale.
@@ -379,73 +387,136 @@ void ChatScreen::refresh() {
     _prepared_peer_hash = Bytes();
     _prepared_message_count = 0;
     _prepare_generation++;
+    _fill_generation++;
+    _bg_fill_active.store(false);
+    _bg_fill_reverse.store(false);
+    _keep_bottom_during_background_fill.store(false);
 }
 
-// Stream older messages in a few at a time, called from UIManager::update() on
-// the main loop. Each tick prepends a small batch under a brief LVGL lock, so a
-// large conversation fills in without freezing the UI or holding the lock long.
+// Stream a page in either direction, called from UIManager::update() on the
+// main loop. Each batch commits under a brief LVGL lock, so a large conversation
+// fills in without freezing the UI or holding the lock during disk I/O.
 void ChatScreen::tick_background_fill() {
     if (!_bg_fill_active.load()) {
         return;
     }
-    if (_display_start_idx <= _bg_fill_target) {
+    const bool reverse = _bg_fill_reverse.load();
+    size_t window_start = 0;
+    size_t window_end = 0;
+    size_t fill_target = 0;
+    {
+        // The LVGL task may append a live row between main-loop ticks. Take
+        // only a range snapshot here; never hold the lock during metadata I/O.
+        LVGL_LOCK();
+        window_start = _window.start();
+        window_end = _window.end();
+        fill_target = _bg_fill_target;
+    }
+
+    if (!reverse) {
+        if (window_start <= fill_target) {
+            _bg_fill_active.store(false);
+            _keep_bottom_during_background_fill.store(false);
+            return;
+        }
+        size_t remaining = window_start - fill_target;
+        load_more_messages(remaining < BG_FILL_BATCH ? remaining : BG_FILL_BATCH);
+        if (_keep_bottom_during_background_fill.load()) {
+            scroll_to_bottom();
+        }
+        {
+            LVGL_LOCK();
+            window_start = _window.start();
+        }
+        if (window_start <= fill_target) {
+            _bg_fill_active.store(false);
+            _keep_bottom_during_background_fill.store(false);
+        }
+        return;
+    }
+
+    if (window_end >= fill_target) {
         _bg_fill_active.store(false);
         _keep_bottom_during_background_fill.store(false);
         return;
     }
-    size_t remaining = _display_start_idx - _bg_fill_target;
+    size_t remaining = fill_target - window_end;
     load_more_messages(remaining < BG_FILL_BATCH ? remaining : BG_FILL_BATCH);
     if (_keep_bottom_during_background_fill.load()) {
         scroll_to_bottom();
     }
-    if (_display_start_idx <= _bg_fill_target) {
+    {
+        LVGL_LOCK();
+        window_end = _window.end();
+    }
+    if (window_end >= fill_target) {
         _bg_fill_active.store(false);
         _keep_bottom_during_background_fill.store(false);
     }
 }
 
-// Stream older messages in a few at a time, called from UIManager::update() on
-// the main loop. Each batch's metadata reads run OFF the LVGL lock (a cold
+// Stream a page in a few at a time, called from UIManager::update() on the
+// main loop. Each batch's metadata reads run OFF the LVGL lock (a cold
 // batch is 2+ LittleFS reads, which on a degraded filesystem can approach the
-// 5s guard), and only the bubble prepend takes a brief lock.
+// 5s guard), and only the row insertion takes a brief lock.
 void ChatScreen::load_more_messages(size_t batch) {
     std::vector<Bytes> hashes;
     RNS::Bytes peer_hash;
+    ::LXMF::MessageStore* store = nullptr;
     uint32_t generation = 0;
     size_t new_start_idx = 0;
+    size_t new_end_idx = 0;
+    bool reverse = false;
     {
         LVGL_LOCK();
-        if (_loading_more || _display_start_idx == 0 || !_message_store) {
-            return;  // Already at the beginning or already loading
+        if (_loading_more || !_message_store) {
+            return;  // Already loading
+        }
+
+        reverse = _bg_fill_reverse.load();
+        if (!reverse && _window.start() == 0) {
+            return;  // Already at the beginning
+        }
+        if (reverse && _window.end() >= _all_message_hashes.size()) {
+            return;  // Already at the newest end
         }
 
         _loading_more = true;
         generation = _fill_generation;
         peer_hash = _peer_hash;
+        store = _message_store;
 
-        // Calculate how many more to load
         size_t load_count = batch;
-        if (_display_start_idx < load_count) {
-            load_count = _display_start_idx;
+        if (reverse) {
+            const size_t available = _all_message_hashes.size() - _window.end();
+            if (available < load_count) {
+                load_count = available;
+            }
+            new_end_idx = _window.end() + load_count;
+            // Newer pages are read oldest-to-newest so append preserves order.
+            for (size_t i = _window.end(); i < new_end_idx; ++i) {
+                hashes.push_back(_all_message_hashes[i]);
+            }
+        } else {
+            if (_window.start() < load_count) {
+                load_count = _window.start();
+            }
+            new_start_idx = _window.start() - load_count;
+            // Older pages are read newest-first; each prepend reverses them
+            // into the same oldest-to-newest order as the existing window.
+            for (size_t n = 0; n < load_count; ++n) {
+                hashes.push_back(_all_message_hashes[_window.start() - 1 - n]);
+            }
         }
-        new_start_idx = _display_start_idx - load_count;
 
         INFO("Loading more messages...");
-        // Copy the batch range out (newest first, matching the old loop
-        // order); it is only read off-lock afterwards.
-        for (size_t n = 0; n < load_count; n++) {
-            hashes.push_back(_all_message_hashes[_display_start_idx - 1 - n]);
-        }
     }
 
     // ── metadata I/O, off the LVGL lock ─────────────────────────────────
     std::vector<MessageItem> items;
     items.reserve(hashes.size());
     for (const auto& msg_hash : hashes) {
-        // Fast metadata loader (cache hit: O(1) in-memory; miss: one
-        // LittleFS read that warms the cache for every later touch).
-        ::LXMF::MessageStore::MessageMetadata meta =
-            _message_store->load_message_metadata(msg_hash);
+        ::LXMF::MessageStore::MessageMetadata meta = store->load_message_metadata(msg_hash);
         if (!meta.valid) {
             continue;
         }
@@ -465,32 +536,69 @@ void ChatScreen::load_more_messages(size_t batch) {
 
     // ── commit, brief LVGL lock ─────────────────────────────────────────
     LVGL_LOCK();
-    if (_peer_hash != peer_hash || _fill_generation != generation) {
-        // Conversation changed or was re-armed while the reads ran; the
-        // newer state owns the list. Drop the stale batch.
+    if (_peer_hash != peer_hash || _fill_generation != generation ||
+        reverse != _bg_fill_reverse.load()) {
+        // Conversation changed, a live arrival invalidated the fill, or the
+        // direction changed while metadata reads were in flight.
         _loading_more = false;
         return;
     }
-    // Push in read order (newest first): each push_front lands the next
-    // older message at the top, leaving oldest→newest, matching the old
-    // loop's semantics.
-    for (const auto& item : items) {
-        // Create bubble at index 0 (top of list)
-        create_message_bubble(item);
-        lv_obj_t* bubble_row = lv_obj_get_child(_message_list, lv_obj_get_child_cnt(_message_list) - 1);
-        lv_obj_move_to_index(bubble_row, 0);
-        // Prepend to deque (O(1) operation)
-        _messages.push_front(item);
+
+    const lv_coord_t old_scroll_y = lv_obj_get_scroll_y(_message_list);
+    const lv_coord_t old_content_height = lv_obj_get_content_height(_message_list);
+    lv_coord_t removed_height = 0;
+    const lv_coord_t row_gap = lv_obj_get_style_pad_row(_message_list, LV_PART_MAIN);
+    if (reverse) {
+        for (const auto& item : items) {
+            lv_obj_t* row = create_message_bubble(item);
+            lv_obj_t* evicted_row = nullptr;
+            if (_window.push_back(item, row, &evicted_row) && evicted_row) {
+                removed_height += lv_obj_get_height(evicted_row) + row_gap;
+                lv_obj_del(evicted_row);
+            }
+        }
+        // Invalid entries still advance the history boundary, as they do for
+        // older pages; only rendered rows are bounded.
+        _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
+    } else {
+        for (const auto& item : items) {
+            lv_obj_t* row = create_message_bubble(item);
+            lv_obj_move_to_index(row, 0);
+            lv_obj_t* evicted_row = nullptr;
+            if (_window.push_front(item, row, &evicted_row) && evicted_row) {
+                removed_height += lv_obj_get_height(evicted_row) + row_gap;
+                lv_obj_del(evicted_row);
+            }
+        }
+        _window.set_range(new_start_idx, _window.end(), _all_message_hashes.size());
     }
-    // Advance past the whole batch (invalid entries included — they are
-    // dropped, same as the old loop), so they are not re-read on the next
-    // fill.
-    _display_start_idx = new_start_idx;
 
     _loading_more = false;
+    lv_obj_update_layout(_message_list);
+    if (!_keep_bottom_during_background_fill.load()) {
+        if (reverse) {
+            // Appending at the bottom does not move an older viewport. If the
+            // oldest row was evicted, compensate for that top-side removal.
+            lv_coord_t restored = old_scroll_y - removed_height;
+            if (restored < 0) {
+                restored = 0;
+            }
+            lv_obj_scroll_to_y(_message_list, restored, LV_ANIM_OFF);
+        } else {
+            // Prepending shifts the existing content down by the inserted height.
+            // Add that height (not merely the net content-height delta, which also
+            // includes newest-row eviction) to keep the same message in view.
+            const lv_coord_t new_content_height = lv_obj_get_content_height(_message_list);
+            lv_coord_t inserted_height = new_content_height - old_content_height + removed_height;
+            if (inserted_height < 0) {
+                inserted_height = 0;
+            }
+            lv_obj_scroll_to_y(_message_list, old_scroll_y + inserted_height, LV_ANIM_OFF);
+        }
+    }
     {
         char log_buf[48];
-        snprintf(log_buf, sizeof(log_buf), "  Now displaying %zu messages", _messages.size());
+        snprintf(log_buf, sizeof(log_buf), "  Now displaying %zu messages", _window.size());
         INFO(log_buf);
     }
 }
@@ -506,23 +614,39 @@ void ChatScreen::scroll_to_bottom() {
 
 void ChatScreen::on_scroll(lv_event_t* event) {
     ChatScreen* screen = (ChatScreen*)lv_event_get_user_data(event);
+    if (screen->_bg_fill_active.load()) {
+        return;
+    }
 
-    // Check if scrolled to top
-    lv_coord_t scroll_y = lv_obj_get_scroll_y(screen->_message_list);
+    const lv_coord_t scroll_y = lv_obj_get_scroll_y(screen->_message_list);
+    const lv_coord_t content_height = lv_obj_get_content_height(screen->_message_list);
+    const lv_coord_t viewport_height = lv_obj_get_height(screen->_message_list);
+    const bool at_top = scroll_y <= 5;
+    const bool at_bottom = scroll_y + viewport_height >= content_height - 5;
 
-    if (scroll_y <= 5 && screen->_display_start_idx > 0 && !screen->_bg_fill_active.load()) {
-        // Near the top: stream the next page in incrementally on the main loop
-        // (tick_background_fill) rather than loading a full batch synchronously
-        // under the LVGL lock here, which froze scrolling. Target before active.
+    if (at_top && screen->_window.start() > 0) {
+        // Near the top: stream older messages incrementally on the main loop.
+        // Target and direction are visible before active is observed.
         screen->_keep_bottom_during_background_fill.store(false);
-        screen->_bg_fill_target = (screen->_display_start_idx > MESSAGES_PER_PAGE)
-                                      ? screen->_display_start_idx - MESSAGES_PER_PAGE
+        screen->_bg_fill_reverse.store(false);
+        screen->_bg_fill_target = (screen->_window.start() > MESSAGES_PER_PAGE)
+                                      ? screen->_window.start() - MESSAGES_PER_PAGE
                                       : 0;
+        screen->_bg_fill_active.store(true);
+    } else if (at_bottom && screen->_window.end() < screen->_all_message_hashes.size()) {
+        // A bounded older window may have evicted its newest rows. Paging at
+        // the bottom walks back toward the live end without reloading storage.
+        screen->_keep_bottom_during_background_fill.store(true);
+        screen->_bg_fill_reverse.store(true);
+        const size_t remaining = screen->_all_message_hashes.size() - screen->_window.end();
+        screen->_bg_fill_target = remaining > MESSAGES_PER_PAGE
+                                      ? screen->_window.end() + MESSAGES_PER_PAGE
+                                      : screen->_all_message_hashes.size();
         screen->_bg_fill_active.store(true);
     }
 }
 
-void ChatScreen::create_message_bubble(const MessageItem& item) {
+lv_obj_t* ChatScreen::create_message_bubble(const MessageItem& item) {
     // Create a full-width row container for alignment
     lv_obj_t* row = lv_obj_create(_message_list);
     lv_obj_set_width(row, LV_PCT(100));
@@ -531,9 +655,6 @@ void ChatScreen::create_message_bubble(const MessageItem& item) {
     lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-
-    // Track row for targeted status updates
-    _message_rows[item.message_hash] = row;
 
     // Create the actual message bubble inside the row
     lv_obj_t* bubble = lv_obj_create(row);
@@ -616,6 +737,7 @@ void ChatScreen::create_message_bubble(const MessageItem& item) {
         lv_obj_set_style_text_color(label_status, Theme::textTertiary(), 0);
         lv_obj_set_style_text_font(label_status, font, 0);
     }
+    return row;
 }
 
 void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
@@ -631,41 +753,67 @@ void ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     item.delivered = false;
     item.failed = false;
 
-    // Remove oldest messages if we exceed the limit
-    while (_messages.size() >= MAX_DISPLAYED_MESSAGES) {
-        // Remove from tracking map
-        _message_rows.erase(_messages.front().message_hash);
-        _messages.erase(_messages.begin());
-        // Remove first child (oldest) from message list
-        lv_obj_t* first_row = lv_obj_get_child(_message_list, 0);
-        if (first_row) {
-            lv_obj_del(first_row);
-        }
+    const lv_coord_t old_scroll_y = lv_obj_get_scroll_y(_message_list);
+    const lv_coord_t content_height = lv_obj_get_content_height(_message_list);
+    const lv_coord_t viewport_height = lv_obj_get_height(_message_list);
+    const bool was_at_bottom = old_scroll_y + viewport_height >= content_height - 5;
+
+    // A live arrival makes any in-flight page stale: its captured hash range
+    // and generation predate the new history entry. Let the stale commit clear
+    // _loading_more rather than allowing a concurrent store read.
+    if (_bg_fill_active.load() || _loading_more) {
+        _fill_generation++;
+        _bg_fill_active.store(false);
+        _keep_bottom_during_background_fill.store(false);
+    }
+    // Likewise, do not let an in-flight prepare overwrite the new history.
+    if (_prepared_peer_hash != _peer_hash) {
+        _prepare_generation++;
     }
 
-    _messages.push_back(item);
-    create_message_bubble(item);
+    _all_message_hashes.push_back(item.message_hash);
+    const bool was_newest = _window.history_appended();
+    if (!was_newest) {
+        // Keep the older viewport stable. The live hash remains in the complete
+        // index and is reachable by paging toward the newest end.
+        return;
+    }
 
-    // Scroll to bottom
-    lv_obj_scroll_to_y(_message_list, LV_COORD_MAX, LV_ANIM_ON);
+    lv_obj_t* row = create_message_bubble(item);
+    lv_obj_t* evicted_row = nullptr;
+    lv_coord_t removed_height = 0;
+    if (_window.push_back(item, row, &evicted_row) && evicted_row) {
+        removed_height = lv_obj_get_height(evicted_row) +
+                         lv_obj_get_style_pad_row(_message_list, LV_PART_MAIN);
+        lv_obj_del(evicted_row);
+    }
+
+    lv_obj_update_layout(_message_list);
+    if (was_at_bottom || _keep_bottom_during_background_fill.load()) {
+        scroll_to_bottom();
+    } else if (removed_height > 0) {
+        // Removing the oldest row shifts the remaining content upward.
+        lv_coord_t restored = old_scroll_y - removed_height;
+        if (restored < 0) {
+            restored = 0;
+        }
+        lv_obj_scroll_to_y(_message_list, restored, LV_ANIM_OFF);
+    }
 }
 
 void ChatScreen::update_message_status(const Bytes& message_hash, bool delivered) {
     LVGL_LOCK();
-    // Find message and update status in our data
-    for (auto& msg : _messages) {
+    for (auto& msg : _window.messages()) {
         if (msg.message_hash == message_hash) {
             msg.delivered = delivered;
             msg.failed = !delivered;
 
-            // Update just the status label instead of full refresh
-            auto row_it = _message_rows.find(message_hash);
-            if (row_it != _message_rows.end()) {
-                lv_obj_t* row = row_it->second;
-                // Structure: row -> bubble -> [content_label, status_label]
+            // Update just the status label instead of full refresh. Rows that
+            // have been evicted simply have no rendered status to update.
+            lv_obj_t* row = nullptr;
+            if (_window.find_row(message_hash, row)) {
                 lv_obj_t* bubble = lv_obj_get_child(row, 0);
                 if (bubble) {
-                    // Status label is always the last child
                     uint32_t child_count = lv_obj_get_child_cnt(bubble);
                     if (child_count > 0) {
                         lv_obj_t* status_label = lv_obj_get_child(bubble, child_count - 1);
@@ -863,7 +1011,7 @@ void ChatScreen::on_message_long_pressed(lv_event_t* event) {
     // record the request and let tick_pending_full_message() (main loop)
     // do the disk read + modal build.
     RNS::Bytes hash;
-    for (const auto& kv : screen->_message_rows) {
+    for (const auto& kv : screen->_window.rows()) {
         if (kv.second == row) {
             hash = kv.first;
             break;

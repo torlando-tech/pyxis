@@ -8,13 +8,12 @@
 #include <Arduino.h>
 #include <lvgl.h>
 #include <vector>
-#include <deque>
-#include <map>
 #include <functional>
 #include <atomic>
 #include <microReticulum/Bytes.h>
 #include "LXMF/LXMessage.h"
 #include "LXMF/MessageStore.h"
+#include "ChatWindow.h"
 
 namespace UI {
 namespace LXMF {
@@ -209,7 +208,7 @@ private:
 
     RNS::Bytes _peer_hash;
     ::LXMF::MessageStore* _message_store;
-    std::deque<MessageItem> _messages;
+    Pyxis::Chat::ChatWindow<MessageItem, lv_obj_t*> _window;
 
     // Composer text captured when a send was accepted into the main-loop
     // mailbox. apply_outbound_result() only clears the composer when a
@@ -222,9 +221,6 @@ private:
     // as the mailbox publish, so the main loop can never observe the
     // mailbox entry before the marker is set.
     std::string _pending_submitted_text;
-
-    // Map message hash to bubble row for targeted updates
-    std::map<RNS::Bytes, lv_obj_t*> _message_rows;
 
     // Conversation-prepare state (main-loop I/O + LVGL commit). Both fields are
     // only read/written while holding the LVGL lock (load_conversation, the
@@ -249,7 +245,7 @@ private:
     void create_header();
     void create_message_list();
     void create_input_area();
-    void create_message_bubble(const MessageItem& item);
+    lv_obj_t* create_message_bubble(const MessageItem& item);
 
     // Event handlers
     static void on_back_clicked(lv_event_t* event);
@@ -267,9 +263,9 @@ private:
     // Copy/paste state
     String _pending_copy_text;
 
-    // Pagination state for infinite scroll
+    // Pagination state for infinite scroll. _window owns only rendered rows;
+    // _all_message_hashes retains the complete conversation index.
     std::vector<RNS::Bytes> _all_message_hashes;  // All message hashes in conversation
-    size_t _display_start_idx;                     // Index into _all_message_hashes where display starts
     // refresh() renders only INITIAL_RENDER messages synchronously (fast open);
     // tick_background_fill() then streams the rest of the first page in,
     // BG_FILL_BATCH at a time on the main loop. This keeps the per-step
@@ -277,8 +273,7 @@ private:
     // or trips LVGLLock's 5s timeout (which previously asserted and crashed).
     static constexpr size_t INITIAL_RENDER = 3;     // newest messages shown on open
     static constexpr size_t MESSAGES_PER_PAGE = 10; // full first page (filled in background)
-    static constexpr size_t BG_FILL_BATCH = 2;      // older messages streamed per tick
-    static constexpr size_t MAX_DISPLAYED_MESSAGES = 50;  // Cap to prevent memory exhaustion
+    static constexpr size_t BG_FILL_BATCH = 2;      // messages streamed per tick
     // MessageItem::content is bounded by ChatPreview.h; MessageStore retains
     // the complete text for long-press and Copy.
     bool _loading_more;                            // Prevent concurrent loads
@@ -286,8 +281,9 @@ private:
     // and refresh() may set it while tick_background_fill() (main loop) reads it;
     // writers always set _bg_fill_target BEFORE _bg_fill_active so the target is
     // visible once active is observed true.
-    std::atomic<bool> _bg_fill_active{false};      // streaming the rest of the page in
-    size_t _bg_fill_target = 0;                    // _display_start_idx to fill down to
+    std::atomic<bool> _bg_fill_active{false};      // streaming a page in either direction
+    std::atomic<bool> _bg_fill_reverse{false};     // true: newer page, false: older page
+    size_t _bg_fill_target = 0;                    // start/end boundary to fill to
     // Opening a chat prepends the rest of its first page asynchronously. Keep
     // the viewport pinned to the newest message during only that initial fill;
     // user-triggered pagination at the top must preserve the user's position.

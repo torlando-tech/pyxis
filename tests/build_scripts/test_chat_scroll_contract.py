@@ -18,7 +18,7 @@ def test_initial_background_fill_stays_at_newest_message():
     header = CHAT_H.read_text()
     prepare = function_body(source, "void ChatScreen::prepare_conversation()", "void ChatScreen::refresh()")
     tick = function_body(source, "void ChatScreen::tick_background_fill()", "void ChatScreen::load_more_messages(")
-    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "void ChatScreen::create_message_bubble(")
+    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
     assert "void ChatScreen::scroll_to_bottom()" in source
     helper = function_body(source, "void ChatScreen::scroll_to_bottom()", "void ChatScreen::on_scroll(")
 
@@ -57,6 +57,29 @@ def test_initial_background_fill_stays_at_newest_message():
     user_fill = on_scroll.index("_bg_fill_active.store(true)")
     stop_pinning = on_scroll.index("_keep_bottom_during_background_fill.store(false)")
     assert stop_pinning < user_fill
+
+
+def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
+    source = CHAT_CPP.read_text()
+    header = CHAT_H.read_text()
+    load = function_body(source, "void ChatScreen::load_more_messages(", "void ChatScreen::scroll_to_bottom()")
+    add = function_body(
+        source,
+        "void ChatScreen::add_message(",
+        "void ChatScreen::update_message_status(",
+    )
+    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
+
+    assert "ChatWindow<MessageItem, lv_obj_t*> _window" in header
+    assert "_window.push_front" in load
+    assert "_window.push_back" in load
+    assert "lv_obj_get_content_height" in load
+    assert "inserted_height" in load
+    assert "_bg_fill_reverse.store(true)" in on_scroll
+    assert "_all_message_hashes.push_back" in add
+    assert "_window.history_appended" in add
+    assert "_fill_generation++" in add
+    assert "_window.find_row" in source
 
 
 def test_show_resolves_hidden_layout_before_presenting_newest_message():
