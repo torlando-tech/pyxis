@@ -2230,6 +2230,7 @@ struct TestRxEntry {
     TestPayloadRecord payload;
     uint32_t epoch;
     uint8_t stages;
+    uint32_t callback_started_ms;
     uint32_t callback_elapsed_ms;
     uint32_t save_elapsed_ms;
     uint32_t ui_elapsed_ms;
@@ -2243,10 +2244,10 @@ static size_t test_rx_head = 0;
 static size_t test_rx_count = 0;
 static size_t test_rx_total = 0;
 static uint32_t test_epoch = 1;
-static uint32_t test_loop_started_ms = 0;
 static uint32_t test_rx_last_sequence = 0;
 
 uint32_t pyxis_test_hook_begin_rx(const ::LXMF::LXMessage& msg) {
+    const uint32_t callback_started_ms = millis();
     const uint32_t sequence = ++test_rx_total;
     test_rx_last_sequence = sequence;
     TestRxEntry& entry = test_rx_ring[test_rx_head];
@@ -2256,8 +2257,8 @@ uint32_t pyxis_test_hook_begin_rx(const ::LXMF::LXMessage& msg) {
     entry.payload = test_make_payload(sequence, msg.content());
     test_copy_hex(entry.source, sizeof(entry.source), msg.source_hash());
     entry.stages = static_cast<uint8_t>(1U << PYXIS_TEST_STAGE_CALLBACK_ENTRY);
-    entry.callback_elapsed_ms = test_loop_started_ms
-        ? millis() - test_loop_started_ms : 0;
+    entry.callback_started_ms = callback_started_ms;
+    entry.callback_elapsed_ms = 0;
     entry.loop_step = loop_step;
     entry.memory = test_memory_sample();
     test_rx_head = (test_rx_head + 1) % TEST_RX_RING;
@@ -2274,6 +2275,12 @@ static TestRxEntry* test_rx_find(uint32_t sequence) {
         }
     }
     return nullptr;
+}
+
+void pyxis_test_hook_end_rx(uint32_t sequence) {
+    TestRxEntry* entry = test_rx_find(sequence);
+    if (!entry) return;
+    entry->callback_elapsed_ms = millis() - entry->callback_started_ms;
 }
 
 void pyxis_test_hook_record_stage(uint32_t sequence, PyxisTestHookStage stage,
@@ -3228,9 +3235,6 @@ static void handle_nomad_link_diagnostic_command(const String& line) {
 
 void loop() {
     esp_task_wdt_reset();
-#ifdef PYXIS_TEST_HOOKS
-    test_loop_started_ms = millis();
-#endif
 
     // Handle OTA updates (must be called frequently)
     ArduinoOTA.handle();

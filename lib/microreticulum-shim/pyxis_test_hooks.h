@@ -30,6 +30,8 @@ enum PyxisTestHookStage : uint8_t {
 // Begin at callback entry, before signature filtering. The returned sequence
 // links all later stage updates to one bounded receive record.
 uint32_t pyxis_test_hook_begin_rx(const ::LXMF::LXMessage& msg);
+// Finish the callback and record its elapsed duration.
+void pyxis_test_hook_end_rx(uint32_t sequence);
 // Record the received stage for the callback that began most recently.
 void pyxis_test_hook_record_rx(const ::LXMF::LXMessage& msg);
 void pyxis_test_hook_record_stage(uint32_t sequence, PyxisTestHookStage stage,

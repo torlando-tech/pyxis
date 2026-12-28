@@ -1851,6 +1851,10 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Record callback entry before signature filtering so a missing callback
     // or an early drop is distinguishable from a durable receive.
     const uint32_t test_rx_sequence = pyxis_test_hook_begin_rx(message);
+    struct TestCallbackEnd {
+        uint32_t sequence;
+        ~TestCallbackEnd() { pyxis_test_hook_end_rx(sequence); }
+    } test_callback_end{test_rx_sequence};
 #endif
     // Don't take LVGL_LOCK across the LittleFS write — under sustained
     // LXMF receive load (eg propagation soak), LittleFS compaction can
