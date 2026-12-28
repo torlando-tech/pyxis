@@ -86,6 +86,17 @@ def test_microlxmf_job_uses_platformio_pin_and_rejects_skips():
     ) in run
     assert "grep -q 'SKIPPED'" in run
 
+    receive_step = next(
+        step
+        for step in JOBS["microlxmf-native"]["steps"]
+        if step.get("name") == "Run pinned microLXMF receive test"
+    )
+    assert receive_step["env"]["PYXIS_MICROLXMF_SRC"].endswith("/.ci/microLXMF")
+    assert receive_step["env"]["PYXIS_MICRORETICULUM_SRC"].endswith("/.ci/microReticulum")
+    assert "tests/reference/test_microlxmf_receive.py" in receive_step["run"]
+    assert "microlxmf-receive-pytest.log" in receive_step["run"]
+    assert "grep -q 'SKIPPED'" in receive_step["run"]
+
 
 def test_existing_real_peer_and_native17_jobs_remain():
     pyxis_steps = JOBS["pyxis-pytest"]["steps"]

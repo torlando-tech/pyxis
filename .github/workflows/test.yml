@@ -161,6 +161,19 @@ jobs:
             exit 1
           fi
 
+      - name: Run pinned microLXMF receive test
+        env:
+          PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
+        run: |
+          set -o pipefail
+          PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q -rs tests/reference/test_microlxmf_receive.py \
+            2>&1 | tee microlxmf-receive-pytest.log
+          if grep -q 'SKIPPED' microlxmf-receive-pytest.log; then
+            echo "microLXMF receive test skipped unexpectedly" >&2
+            exit 1
+          fi
+
   microreticulum-native:
     name: microReticulum native unit tests (PlatformIO native17)
     runs-on: ubuntu-latest
