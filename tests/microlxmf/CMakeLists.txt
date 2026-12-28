@@ -17,6 +17,26 @@ endif()
 
 add_subdirectory(${MICROLXMF_BRIDGE_DIR} microlxmf-bridge)
 
+# Instrument the pinned microLXMF and microReticulum objects as well as the
+# receive executable. INTERFACE link options propagate the sanitizer runtime to
+# every consumer, including the existing telemetry and benchmark targets.
+# Header-only ArduinoJson/MsgPack/microStore and C bz2/tlsf objects are not
+# separately instrumented; ASan/LSan still checks their allocation boundaries.
+function(pyxis_sanitize_native_library target)
+    if(TARGET ${target})
+        target_compile_options(${target} PRIVATE
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+        )
+        target_link_options(${target} INTERFACE
+            -fsanitize=address,undefined
+        )
+    endif()
+endfunction()
+pyxis_sanitize_native_library(MicroLXMFLib)
+pyxis_sanitize_native_library(microReticulum)
+pyxis_sanitize_native_library(ReticulumStatic)
+
 add_executable(test_pyxis_telemetry_field
     test_telemetry_field_roundtrip.cpp
     ${PYXIS_ROOT}/lib/tdeck_ui/Telemetry/LocationTelemetryCodec.cpp
@@ -39,6 +59,28 @@ target_compile_options(test_pyxis_telemetry_field PRIVATE
     -fno-omit-frame-pointer
 )
 target_link_options(test_pyxis_telemetry_field PRIVATE
+    -fsanitize=address,undefined
+)
+
+add_executable(test_pyxis_receive_roundtrip
+    test_receive_roundtrip.cpp
+)
+target_link_libraries(test_pyxis_receive_roundtrip PRIVATE MicroLXMFLib)
+target_compile_definitions(test_pyxis_receive_roundtrip PRIVATE
+    MICROLXMF_NATIVE=1
+    NATIVE=1
+)
+target_compile_options(test_pyxis_receive_roundtrip PRIVATE
+    -fexceptions
+    -Wall -Wextra
+    -Wno-unused-parameter
+    -Wno-unused-variable
+    -Wno-cpp
+    -Wno-missing-field-initializers
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+)
+target_link_options(test_pyxis_receive_roundtrip PRIVATE
     -fsanitize=address,undefined
 )
 
