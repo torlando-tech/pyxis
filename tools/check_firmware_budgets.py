@@ -173,7 +173,8 @@ _REGION_RE = re.compile(
 )
 _SECTION_RE = re.compile(
     r"^(?P<name>\.(?:dram0|iram0)\.[A-Za-z0-9_.-]+|\.noinit)\s+"
-    r"0x(?P<address>[0-9a-fA-F]+)\s+0x(?P<size>[0-9a-fA-F]+)\s*$"
+    r"0x(?P<address>[0-9a-fA-F]+)\s+0x(?P<size>[0-9a-fA-F]+)"
+    r"(?:\s+load address 0x[0-9a-fA-F]+)?\s*$"
 )
 
 
@@ -223,7 +224,8 @@ def _static_usage(
     dram: dict[str, int] = {}
     iram: dict[str, int] = {}
     for section in sections:
-        if section.name in NON_ALLOC_MARKERS:
+        # Empty output sections do not allocate RAM and may be omitted from ELF.
+        if section.size == 0 or section.name in NON_ALLOC_MARKERS:
             continue
         if section.name.startswith(".dram0."):
             if section.size and not _inside(section, regions["dram0_0_seg"]):
@@ -252,6 +254,8 @@ def _compare_sections(
     for name, map_section in map_sections.items():
         elf_section = elf_by_name.get(name)
         if elf_section is None:
+            if name not in REQUIRED_MAP_SECTIONS and map_section.size == 0:
+                continue
             raise BudgetError(f"ELF is missing map section {name}")
         if (map_section.address, map_section.size) != (elf_section.address, elf_section.size):
             raise BudgetError(f"ELF/map mismatch for {name}")

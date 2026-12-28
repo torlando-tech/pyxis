@@ -128,6 +128,17 @@ def test_annotated_tag_is_dereferenced_to_the_tested_commit():
     assert result["published_ref"] == "refs/tags/v1.2.3"
 
 
+def test_release_workflow_preserves_pending_tag_publications():
+    release = workflow("release-firmware.yml")
+    concurrency = release["concurrency"]
+
+    assert concurrency["cancel-in-progress"] is False
+    assert concurrency["group"].startswith("firmware-publication-")
+    assert "github.event.workflow_run.id" in concurrency["group"]
+    assert "head_branch == 'main'" in concurrency["group"]
+    assert "refs/heads/main" in concurrency["group"]
+
+
 def test_release_workflow_reuses_test_run_and_checks_out_exact_sha():
     test = workflow("test.yml")
     release = workflow("release-firmware.yml")

@@ -51,6 +51,9 @@ def make_build(
     firmware_size: int = 0x1000,
     include_bss: bool = True,
     include_elf_bss: bool = True,
+    exclude_elf_optional: bool = False,
+    empty_iram_data: bool = False,
+    load_address: bool = False,
 ) -> dict[str, Path]:
     root.mkdir(parents=True, exist_ok=True)
     partitions = root / "partitions.csv"
@@ -64,7 +67,7 @@ def make_build(
     sections = [
         (".iram0.vectors", IRAM, 0x10),
         (".iram0.text", IRAM + 0x10, 0x20),
-        (".iram0.data", IRAM + 0x30, 1),
+        (".iram0.data", IRAM + 0x30, 0 if empty_iram_data else 1),
         (".dram0.dummy", DRAM, 0x100),
         (".dram0.data", DRAM + 0x100, 0x20),
         (".noinit", DRAM + 0x120, 0),
@@ -72,6 +75,8 @@ def make_build(
     if include_bss:
         sections.append((".dram0.bss", DRAM + 0x120, 0x30))
     elf_sections = sections if include_elf_bss else [s for s in sections if s[0] != ".dram0.bss"]
+    if exclude_elf_optional:
+        elf_sections = [s for s in elf_sections if s[0] not in {".noinit", ".iram0.data"}]
     elf = root / "firmware.elf"
     write_elf(elf, elf_sections)
     map_path = root / "firmware.map"
@@ -82,7 +87,15 @@ def make_build(
         f"dram0_0_seg      0x{DRAM:016x} 0x{0x4000:016x} rw",
         "Linker script and memory map",
     ]
-    map_lines.extend(f"{name} 0x{address:016x} 0x{size:x}" for name, address, size in sections)
+    map_lines.extend(
+        f"{name} 0x{address:016x} 0x{size:x}"
+        + (
+            " load address 0x0000000000001000"
+            if load_address and name == ".dram0.data"
+            else ""
+        )
+        for name, address, size in sections
+    )
     map_path.write_text("\n".join(map_lines) + "\n")
     return {"firmware": firmware, "elf": elf, "map": map_path, "partitions": partitions}
 
@@ -137,6 +150,29 @@ def test_missing_elf_section_data_fails(tmp_path):
     paths = make_build(tmp_path, include_elf_bss=False)
 
     with pytest.raises(budgets.BudgetError, match="missing ELF section data.*dram0.bss"):
+        measure(paths)
+
+
+def test_map_load_address_suffix_is_accepted(tmp_path):
+    # GNU ld appends this suffix when a RAM section is loaded from flash.
+    report = measure(make_build(tmp_path, load_address=True))
+
+    assert report["binary_bytes"] == 0x1000
+
+
+def test_optional_empty_sections_may_be_omitted_from_elf(tmp_path):
+    report = measure(
+        make_build(tmp_path, exclude_elf_optional=True, empty_iram_data=True)
+    )
+
+    assert report["static_internal_dram_bytes"] == 0x50
+    assert report["static_internal_iram_bytes"] == 0x30
+
+
+def test_nonempty_optional_section_missing_from_elf_fails(tmp_path):
+    paths = make_build(tmp_path, exclude_elf_optional=True)
+
+    with pytest.raises(budgets.BudgetError, match="ELF is missing map section .iram0.data"):
         measure(paths)
 
 
