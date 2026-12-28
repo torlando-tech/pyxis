@@ -16,12 +16,12 @@
 
 Upstream PR: https://github.com/torlando-tech/microReticulum/pull/5  
 Branch: `fix/resource-allocation-accounting`  
-Final head: `d6e0bf45f4a0940c82d916f6c2329eb3b1fba64e`  
+Final head: `96a154f92c4670f20603930c3afcab7fd12761bd`  
 Pinned basis: `9dd3fa664792d23d6941985edc70aea05b77dcbc`
 
 Changed files: `src/microReticulum/Resource.cpp`, `src/microReticulum/Cryptography/BZ2.cpp`, `test/test_crypto/test_crypto.cpp`, and `test/test_resource_advertisement/test_resource_advertisement.cpp`.
 
-The change is policy-neutral: it adds overflow-safe geometry rejection, plain/decoded output consistency checks, cancellation before proof on assembly failures, native BZ2 span/heuristic overflow guards, and a non-ESP32 Arduino heap-allocation guard. It does **not** select a direct-LXMF device cap, impose a transfer-byte ceiling, or update a Pyxis dependency pin.
+The change is policy-neutral: it adds overflow-safe geometry rejection, plain/decoded output consistency checks, cancellation before proof on assembly failures, native BZ2 span/heuristic overflow guards, and non-ESP32 Arduino heap-allocation guards for compression and decompression. It does **not** select a direct-LXMF device cap, impose a transfer-byte ceiling, or update a Pyxis dependency pin.
 
 ## Host and release evidence
 
