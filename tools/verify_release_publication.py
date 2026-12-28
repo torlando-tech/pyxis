@@ -24,6 +24,10 @@ REQUIRED_TEST_JOBS = {
         "microreticulum-native",
         "microReticulum native unit tests (PlatformIO native17)",
     ),
+    "tdeck-test": (
+        "tdeck-test",
+        "T-Deck test firmware and base memory budget",
+    ),
 }
 TAG_PATTERN = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 SHA_PATTERN = re.compile(r"[0-9a-fA-F]{40}")

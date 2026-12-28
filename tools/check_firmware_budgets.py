@@ -46,6 +46,15 @@ NON_ALLOC_MARKERS = {".dram0.heap_start", ".iram0.text_end"}
 # It is a reservation, not initialized data or BSS, so report it separately.
 RESERVED_DRAM_SECTIONS = {".dram0.dummy"}
 
+# The known-good base build is the policy boundary: any increase in static
+# internal memory is a regression, without introducing a new numeric allowance.
+MEMORY_REGRESSION_KEYS = (
+    "static_internal_dram_bytes",
+    "static_internal_iram_bytes",
+    "reserved_internal_dram_bytes",
+    "static_allocated_internal_dram_bytes",
+)
+
 
 class BudgetError(RuntimeError):
     """An input is missing, inconsistent, or outside its hard budget."""
@@ -322,6 +331,7 @@ def delta(current: dict, base: dict) -> dict[str, int]:
         "free_slot_bytes",
         "static_internal_dram_bytes",
         "static_internal_iram_bytes",
+        "static_allocated_internal_dram_bytes",
     )
     try:
         changes = {key: int(current[key]) - int(base[key]) for key in keys}
@@ -332,6 +342,22 @@ def delta(current: dict, base: dict) -> dict[str, int]:
         return changes
     except (KeyError, TypeError, ValueError) as exc:
         raise BudgetError("baseline report lacks required budget measurements") from exc
+
+
+def enforce_no_regressions(current: dict, base: dict | None) -> dict[str, int]:
+    """Fail when current static memory usage exceeds the known-good base."""
+    if base is None:
+        raise BudgetError("memory regression check requires a base report")
+    changes = delta(current, base)
+    regressions = {
+        key: changes[key]
+        for key in MEMORY_REGRESSION_KEYS
+        if changes.get(key, 0) > 0
+    }
+    if regressions:
+        details = ", ".join(f"{key}=+{value}" for key, value in regressions.items())
+        raise BudgetError(f"memory regression vs base: {details}")
+    return changes
 
 
 def _compile_tokens(entry: dict) -> list[str]:
@@ -580,6 +606,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-build", help="directory containing the base firmware.bin/ELF/map")
     parser.add_argument("--baseline-report", help="known-good JSON report for delta accounting")
     parser.add_argument("--report", type=Path, help="write the JSON report to this path")
+    parser.add_argument(
+        "--require-no-regression",
+        action="store_true",
+        help="fail if static internal memory exceeds the known-good base report",
+    )
     parser.add_argument("--metadata-dir", type=Path, help="stage private crash-decoding metadata")
     parser.add_argument("--build-sha")
     return parser
@@ -599,6 +630,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         base = _base_report(args, partitions)
         if base is not None:
             report["delta_vs_base"] = delta(report, base)
+        if args.require_no_regression:
+            enforce_no_regressions(report, base)
+            report["memory_regression_check"] = "passed"
         verify = args.verify_configuration or args.environment == "tdeck-test" or bool(args.metadata_dir)
         configuration = None
         if verify:

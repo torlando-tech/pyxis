@@ -54,6 +54,7 @@ def make_build(
     exclude_elf_optional: bool = False,
     empty_iram_data: bool = False,
     load_address: bool = False,
+    bss_size: int = 0x30,
 ) -> dict[str, Path]:
     root.mkdir(parents=True, exist_ok=True)
     partitions = root / "partitions.csv"
@@ -73,7 +74,7 @@ def make_build(
         (".noinit", DRAM + 0x120, 0),
     ]
     if include_bss:
-        sections.append((".dram0.bss", DRAM + 0x120, 0x30))
+        sections.append((".dram0.bss", DRAM + 0x120, bss_size))
     elf_sections = sections if include_elf_bss else [s for s in sections if s[0] != ".dram0.bss"]
     if exclude_elf_optional:
         elf_sections = [s for s in elf_sections if s[0] not in {".noinit", ".iram0.data"}]
@@ -250,3 +251,47 @@ def test_missing_effective_flag_or_sdk_definition_fails_closed(tmp_path):
         budgets.verify_configuration(compile_commands, sdkconfig, budgets.TEST_DEFINES)
     with pytest.raises(budgets.BudgetError, match="precompiled SDK definitions"):
         budgets.verify_configuration(compile_commands, sdkconfig, (), budgets.DEFAULT_SDK_DEFINES)
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "static_internal_dram_bytes",
+        "static_internal_iram_bytes",
+        "reserved_internal_dram_bytes",
+        "static_allocated_internal_dram_bytes",
+    ),
+)
+def test_no_regression_policy_rejects_memory_growth(tmp_path, key):
+    base = measure(make_build(tmp_path / "base"))
+    current = measure(make_build(tmp_path / "current"))
+    current[key] += 1
+
+    with pytest.raises(budgets.BudgetError, match=f"memory regression.*{key}"):
+        budgets.enforce_no_regressions(current, base)
+
+
+def test_no_regression_policy_requires_a_base_report(tmp_path):
+    current = measure(make_build(tmp_path))
+
+    with pytest.raises(budgets.BudgetError, match="requires a base"):
+        budgets.enforce_no_regressions(current, None)
+
+
+def test_cli_fails_closed_for_regression_and_missing_base(tmp_path, capsys):
+    make_build(tmp_path / "base")
+    current = make_build(tmp_path / "current", bss_size=0x31)
+    common = [
+        "--root", str(tmp_path),
+        "--environment", "tdeck",
+        "--firmware", str(current["firmware"]),
+        "--elf", str(current["elf"]),
+        "--map", str(current["map"]),
+        "--partitions", str(current["partitions"]),
+        "--require-no-regression",
+    ]
+
+    assert budgets.main(common + ["--base-build", str(tmp_path / "base")]) == 1
+    assert "memory regression" in capsys.readouterr().err
+    assert budgets.main(common) == 1
+    assert "requires a base" in capsys.readouterr().err

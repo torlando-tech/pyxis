@@ -122,3 +122,45 @@ def test_existing_real_peer_and_native17_jobs_remain():
         "test_interop",
     ):
         assert f"pio test -e native17 -f {suite}" in native17
+
+
+def test_pr_firmware_job_builds_test_target_and_enforces_base_budget():
+    job = JOBS["tdeck-test"]
+    run = _run_text("tdeck-test")
+    build = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Build tdeck-test with dummy loopback endpoint"
+    )
+
+    assert build["env"]["PYXIS_TEST_TCP_HOST"] == "127.0.0.1"
+    assert build["env"]["PYXIS_TEST_TCP_PORT"] == "9"
+    assert "pio run -e tdeck-test" in build["run"]
+    assert "upload" not in build["run"]
+    assert "--base-build" in run
+    assert "--require-no-regression" in run
+    assert all(
+        step.get("uses") != "actions/upload-artifact@v4" for step in job["steps"]
+    )
+
+
+def test_pr_budget_gate_is_mandatory_and_uses_the_base_branch():
+    job = JOBS["tdeck-test"]
+    assert "if" not in job
+    base_checkout = next(
+        step for step in job["steps"] if step.get("name") == "Checkout base branch"
+    )
+    assert "github.base_ref" in base_checkout["with"]["ref"]
+    assert base_checkout["with"]["path"] == "base"
+
+    for name in (
+        "Check tdeck-test slot and effective configuration",
+        "Reject firmware memory regressions",
+    ):
+        step = next(step for step in job["steps"] if step.get("name") == name)
+        assert "if" not in step
+        assert "continue-on-error" not in step
+    assert any(
+        step.get("run") == "cmp partitions.csv base/partitions.csv"
+        for step in job["steps"]
+    )
