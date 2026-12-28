@@ -146,7 +146,7 @@ def test_flasher_fails_closed_when_published_releases_cannot_be_loaded():
 def test_tag_builds_cannot_overwrite_pages_and_only_main_deploys():
     workflow = WORKFLOW.read_text()
 
-    assert workflow.count("if: steps.publication.outputs.REF == 'refs/heads/main'") >= 4
+    assert workflow.count("if: needs.verify-publication.outputs.published_ref == 'refs/heads/main'") >= 4
     assert "select(.draft == false)" in workflow
     assert "select(.draft == false and .prerelease == false)" not in workflow
     assert 'select(any(.assets[]; .name == "pyxis-release.json"))' in workflow

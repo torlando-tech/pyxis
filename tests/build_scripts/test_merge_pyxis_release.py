@@ -152,7 +152,7 @@ def test_workflow_builds_and_publishes_merged_binary():
     assert "docs/flasher/firmware/pyxis-*-merged.bin" in workflow
     # The merged build must be gated to tag builds, like the other release artifacts.
     merged_step = workflow[workflow.index("Build merged full-flash binary") :]
-    assert "if: startsWith(steps.publication.outputs.REF, 'refs/tags/')" in merged_step[: merged_step.index("name: Download existing release assets")]
+    assert "if: startsWith(needs.verify-publication.outputs.published_ref, 'refs/tags/')" in merged_step[: merged_step.index("name: Download existing release assets")]
 
 
 def test_readme_documents_merged_binary_with_honest_semantics():

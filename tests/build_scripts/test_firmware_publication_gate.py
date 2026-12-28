@@ -31,9 +31,10 @@ def successful_run(ref: str = "main") -> dict:
 
 
 def successful_jobs() -> list[dict]:
+    # The Actions jobs API exposes display names in `name`, not workflow keys.
     return [
-        {"job_id": job_id, "status": "completed", "conclusion": "success"}
-        for job_id in gate.REQUIRED_TEST_JOBS
+        {"name": aliases[1], "status": "completed", "conclusion": "success"}
+        for aliases in gate.REQUIRED_TEST_JOBS.values()
     ]
 
 
@@ -134,17 +135,26 @@ def test_release_workflow_reuses_test_run_and_checks_out_exact_sha():
     assert set(triggers(release)) == {"workflow_run"}
     assert triggers(release)["workflow_run"]["workflows"] == ["Test"]
 
-    job = release["jobs"]["build-and-deploy"]
-    assert "workflow_run.conclusion == 'success'" in job["if"]
-    checkout = job["steps"][0]
-    assert checkout["with"]["ref"] == "${{ github.event.workflow_run.head_sha }}"
-    gate_step = next(step for step in job["steps"] if step.get("id") == "publication")
+    verify = release["jobs"]["verify-publication"]
+    assert "workflow_run.conclusion == 'success'" in verify["if"]
+    assert verify["permissions"] == {"actions": "read", "contents": "read"}
+    trusted_checkout = verify["steps"][0]
+    assert trusted_checkout["with"]["ref"] == "main"
+    assert trusted_checkout["with"]["persist-credentials"] is False
+    gate_step = next(step for step in verify["steps"] if step.get("id") == "publication")
     assert "verify_release_publication.py" in gate_step["run"]
-    assert job["steps"].index(gate_step) < next(
-        index
-        for index, step in enumerate(job["steps"])
-        if step.get("name") == "Build release-qualified T-Deck firmware"
+    assert all(
+        step.get("with", {}).get("ref") != "${{ github.event.workflow_run.head_sha }}"
+        for step in verify["steps"]
     )
+
+    job = release["jobs"]["build-and-deploy"]
+    assert job["needs"] == "verify-publication"
+    assert job["if"] == "needs.verify-publication.result == 'success'"
+    assert job["permissions"]["contents"] == "write"
+    checkout = job["steps"][0]
+    assert checkout["with"]["ref"] == "${{ needs.verify-publication.outputs.approved_sha }}"
+    assert job["env"]["BUILD_SHA"] == "${{ needs.verify-publication.outputs.approved_sha }}"
     assert "github.ref" not in (ROOT / ".github/workflows/release-firmware.yml").read_text()
 
 
