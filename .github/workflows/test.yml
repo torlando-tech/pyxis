@@ -9,6 +9,24 @@ on:
     branches: [main]
 
 jobs:
+  lint:
+    name: Narrow Python and portable C++ lint gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install pinned lint tools
+        run: python -m pip install ruff==0.14.14 clang-tidy==18.1.8
+
+      - name: Run lint gates
+        run: python tools/check_lint.py
+
   pyxis-pytest:
     name: Pyxis pytest suite (Linux)
     runs-on: ubuntu-latest
