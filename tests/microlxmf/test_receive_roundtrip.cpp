@@ -670,16 +670,25 @@ void run_write_recovery(RNS::Destination& destination,
 
         check(store.save_message(failed),
               "same message saves after temporary write recovery");
+        // Change only the persisted state so a rollback that leaves the
+        // replacement payload behind cannot pass the content comparison.
+        LXMessage replacement = failed;
+        replacement.state(LXMF::Type::Message::FAILED);
+        check(replacement.state() != failed.state(),
+              "replacement fixture changes persisted state");
         filesystem.fail_index_writes(true);
-        result = store.save_message(failed);
+        result = store.save_message(replacement);
         filesystem.fail_index_writes(false);
         check(!result, "index write failure is reported after payload commit");
         check(store.get_message_count() == 1,
               "index rollback preserves the original message entry");
         check(store.get_conversation_count() == 1,
               "index rollback preserves the original conversation");
-        check(store.load_message(failed.hash()).content() == failed.content(),
+        const LXMessage rolled_back = store.load_message(failed.hash());
+        check(rolled_back.content() == failed.content(),
               "index rollback restores the original payload");
+        check(rolled_back.state() == failed.state(),
+              "index rollback restores the original message state");
         check(message_file_count(temp.path) == 1,
               "index rollback leaves no phantom payload");
         check(!has_transaction_artifacts(temp.path),
