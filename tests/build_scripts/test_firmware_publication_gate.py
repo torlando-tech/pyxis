@@ -1,0 +1,174 @@
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tools import verify_release_publication as gate
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = "a" * 40
+
+
+def workflow(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())
+
+
+def triggers(document: dict) -> dict:
+    # PyYAML 6 parses the YAML 1.1 key `on` as True.
+    return document.get("on", document.get(True))
+
+
+def successful_run(ref: str = "main") -> dict:
+    return {
+        "name": "Test",
+        "path": ".github/workflows/test.yml",
+        "event": "push",
+        "head_sha": SHA,
+        "head_branch": ref,
+        "conclusion": "success",
+    }
+
+
+def successful_jobs() -> list[dict]:
+    return [
+        {"job_id": job_id, "status": "completed", "conclusion": "success"}
+        for job_id in gate.REQUIRED_TEST_JOBS
+    ]
+
+
+def fake_api(run: dict, jobs: list[dict], main_sha: str = SHA, tag_sha: str = SHA):
+    def get(repository: str, path: str, token: str) -> dict:
+        assert repository == "torlando-tech/pyxis"
+        assert token == "token"
+        if path == "actions/runs/42":
+            return run
+        if path == "actions/runs/42/jobs?per_page=100":
+            return {"jobs": jobs}
+        if path == "branches/main":
+            return {"commit": {"sha": main_sha}}
+        if path.startswith("git/ref/tags/"):
+            return {"object": {"sha": tag_sha}}
+        raise AssertionError(path)
+
+    return get
+
+
+def validate(run: dict, jobs: list[dict], ref: str = "main", **kwargs):
+    return gate.validate_publication(
+        repository="torlando-tech/pyxis",
+        run_id=42,
+        expected_sha=SHA,
+        expected_ref=ref,
+        token="token",
+        get=fake_api(run, jobs, **kwargs),
+    )
+
+
+def test_failed_test_job_blocks_publication():
+    jobs = successful_jobs()
+    jobs[0]["conclusion"] = "failure"
+
+    with pytest.raises(gate.PublicationError, match="did not succeed"):
+        validate(successful_run(), jobs)
+
+
+def test_absent_required_test_job_blocks_publication():
+    jobs = successful_jobs()[1:]
+
+    with pytest.raises(gate.PublicationError, match="absent or ambiguous"):
+        validate(successful_run(), jobs)
+
+
+def test_failed_test_workflow_blocks_publication():
+    run = successful_run()
+    run["conclusion"] = "failure"
+
+    with pytest.raises(gate.PublicationError, match="did not complete successfully"):
+        validate(run, successful_jobs())
+
+
+def test_exact_successful_main_run_allows_publication():
+    result = validate(successful_run(), successful_jobs())
+
+    assert result["build_sha"] == SHA
+    assert result["published_ref"] == "refs/heads/main"
+    assert set(result["test_jobs"]) == set(gate.REQUIRED_TEST_JOBS)
+
+
+def test_tag_must_point_at_the_exact_tested_sha():
+    run = successful_run("v1.2.3")
+    result = validate(run, successful_jobs(), ref="v1.2.3")
+    assert result["published_ref"] == "refs/tags/v1.2.3"
+
+    with pytest.raises(gate.PublicationError, match="tag does not point"):
+        validate(run, successful_jobs(), ref="v1.2.3", tag_sha="b" * 40)
+
+
+def test_annotated_tag_is_dereferenced_to_the_tested_commit():
+    run = successful_run("v1.2.3")
+    fallback = fake_api(run, successful_jobs())
+
+    def get(repository: str, path: str, token: str) -> dict:
+        if path == "git/ref/tags/v1.2.3":
+            return {"object": {"type": "tag", "sha": "c" * 40}}
+        if path == "git/tags/" + "c" * 40:
+            return {"object": {"type": "commit", "sha": SHA}}
+        return fallback(repository, path, token)
+
+    result = gate.validate_publication(
+        repository="torlando-tech/pyxis",
+        run_id=42,
+        expected_sha=SHA,
+        expected_ref="v1.2.3",
+        token="token",
+        get=get,
+    )
+    assert result["published_ref"] == "refs/tags/v1.2.3"
+
+
+def test_release_workflow_reuses_test_run_and_checks_out_exact_sha():
+    test = workflow("test.yml")
+    release = workflow("release-firmware.yml")
+    assert triggers(test)["push"]["tags"] == ["v*"]
+    assert set(triggers(release)) == {"workflow_run"}
+    assert triggers(release)["workflow_run"]["workflows"] == ["Test"]
+
+    job = release["jobs"]["build-and-deploy"]
+    assert "workflow_run.conclusion == 'success'" in job["if"]
+    checkout = job["steps"][0]
+    assert checkout["with"]["ref"] == "${{ github.event.workflow_run.head_sha }}"
+    gate_step = next(step for step in job["steps"] if step.get("id") == "publication")
+    assert "verify_release_publication.py" in gate_step["run"]
+    assert job["steps"].index(gate_step) < next(
+        index
+        for index, step in enumerate(job["steps"])
+        if step.get("name") == "Build release-qualified T-Deck firmware"
+    )
+    assert "github.ref" not in (ROOT / ".github/workflows/release-firmware.yml").read_text()
+
+
+def test_crash_decoding_artifacts_are_private_and_complete():
+    release = workflow("release-firmware.yml")
+    steps = release["jobs"]["build-and-deploy"]["steps"]
+    upload = next(
+        step for step in steps if step.get("uses") == "actions/upload-artifact@v4"
+    )
+    paths = upload["with"]["path"]
+    for required in (
+        ".pio/build/tdeck-release/firmware.elf",
+        ".pio/build/tdeck-release/firmware.map",
+        ".pio/crash-decode/build-sha.txt",
+        ".pio/crash-decode/build-flags.txt",
+        ".pio/crash-decode/dependency-versions.json",
+    ):
+        assert required in paths
+    assert "docs/flasher" not in paths
+    metadata = next(
+        step for step in steps if step.get("name") == "Prepare access-controlled crash decoding metadata"
+    )
+    assert "check_firmware_budgets.py" in metadata["run"]
+    assert '--build-sha "$BUILD_SHA"' in metadata["run"]
+    assert '"source_commit": "${BUILD_SHA}"' in (
+        ROOT / ".github/workflows/release-firmware.yml"
+    ).read_text()
