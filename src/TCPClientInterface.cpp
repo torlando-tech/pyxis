@@ -60,7 +60,7 @@ static void tcp_diag_socket_option(int fd, int level, int option, const char* na
     if (now - last_log >= 5000) { \
         last_log = now; \
         Serial.printf("T:TCP_WORKER now=%lu state=%s running=%d done=%d since_attempt=%lu " \
-                      "free=%u largest=%u minimum=%u stack=%u\n", \
+                      "free=%u largest=%u minimum=%u stack_bytes=%u\n", \
                       static_cast<unsigned long>(now), tcp_diag_state(_conn_state.load()), \
                       _task_running.load(), _task_done.load(), \
                       static_cast<unsigned long>(now - _last_connect_attempt.load()), \
@@ -189,7 +189,7 @@ bool TCPClientInterface::connect() {
 #ifdef ARDUINO
 #ifdef PYXIS_TCP_LIVENESS_DIAGNOSTIC
     Serial.printf("T:TCP_ATTEMPT phase=start now=%lu state=%s running=%d done=%d wifi=%d "
-                  "free=%u largest=%u minimum=%u stack=%u\n",
+                  "free=%u largest=%u minimum=%u stack_bytes=%u\n",
                   static_cast<unsigned long>(millis()),
                   tcp_diag_state(_conn_state.load()), _task_running.load(), _task_done.load(),
                   static_cast<int>(WiFi.status()),

@@ -257,7 +257,7 @@ void I2SCapture::captureLoop() {
 
     {
         char logbuf[96];
-        snprintf(logbuf, sizeof(logbuf), "[CAP] Capture task on core %d, I2S=%dHz, codec=%dHz, stack=%d",
+        snprintf(logbuf, sizeof(logbuf), "[CAP] Capture task on core %d, I2S=%dHz, codec=%dHz, stack_bytes=%d",
                  xPortGetCoreID(), I2S_SAMPLE_RATE, CODEC_SAMPLE_RATE, CAPTURE_TASK_STACK);
         pyxis_log(logbuf);
     }
@@ -433,9 +433,9 @@ void I2SCapture::captureLoop() {
                     if (framesEncoded <= 3 || (framesEncoded % 500 == 0)) {
                         char logbuf[112];
                         snprintf(logbuf, sizeof(logbuf),
-                                 "[CAP] Queued PCM #%lu: %d bytes stack_free=%u",
+                                 "[CAP] Queued PCM #%lu: %d bytes stack_free_bytes=%u",
                                  (unsigned long)framesEncoded, pcmBytes,
-                                 (unsigned)uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t));
+                                 (unsigned)uxTaskGetStackHighWaterMark(nullptr));
                         pyxis_log(logbuf);
                     }
                 } else {
