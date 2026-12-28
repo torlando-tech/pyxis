@@ -6,6 +6,7 @@
 #ifdef ARDUINO
 
 #include "esp_task_wdt.h"
+#include "LVGLWatchdog.h"
 
 #include <microReticulum/Log.h>
 #include "../../Hardware/TDeck/Display.h"
@@ -155,7 +156,7 @@ void LVGLInit::lvgl_task(void* param) {
     Serial.printf("LVGL task started on core %d\n", xPortGetCoreID());
 
     // Subscribe this task to Task Watchdog Timer
-    esp_task_wdt_add(nullptr);  // nullptr = current task
+    subscribe_to_watchdog();
 
     while (true) {
         // Acquire mutex before calling LVGL
