@@ -83,6 +83,9 @@ FAULT_MARKERS = (
     "rst:0x",
     "Reset reason:",
 )
+# T:OK count is the total since clear, while the device RX ring dumps at
+# most 32 entries. Do not wait for detail lines the device cannot emit.
+RX_DUMP_ENTRY_LIMIT = 32
 
 
 def is_fault_line(text):
@@ -359,6 +362,27 @@ def echobot_log_after(marker, predicate, timeout=30):
     return None
 
 
+def drain_and_log_faults(t):
+    """Drain every recorded fault, including serial reader errors."""
+    faults = t.drain_faults()
+    for line in faults:
+        log("HARNESS", f"FAULT detected: {line}")
+    return faults
+
+
+def observe_faults(t, duration):
+    """Observe for duration, draining faults before and after each wait."""
+    deadline = time.time() + duration
+    while True:
+        faults = drain_and_log_faults(t)
+        if faults:
+            return faults
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return []
+        time.sleep(min(0.1, remaining))
+
+
 def poll_tdeck_rx(t, expected_substring, timeout=60):
     """Poll T:RX until a received message contains expected_substring."""
     deadline = time.time() + timeout
@@ -367,28 +391,42 @@ def poll_tdeck_rx(t, expected_substring, timeout=60):
         log("HARNESS-TX", "T:RX")
         t.ser.write(b"T:RX\n")
         t.ser.flush()
-        # Collect: T:OK count=N then N T:RXMSG lines
+        # Collect T:OK count=N and at most the ring's emitted entries.
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
         ok_line = t.wait_for_line(
             lambda L: L.startswith("T:OK count=") or L.startswith("T:ERR"),
-            timeout=5,
+            timeout=min(5.0, remaining),
         )
         if not ok_line:
-            time.sleep(2.0)
+            remaining = deadline - time.time()
+            if remaining > 0:
+                time.sleep(min(2.0, remaining))
             continue
         try:
             count = int(ok_line.split("=", 1)[1])
         except Exception:
             count = 0
         rx_msgs = []
-        for _ in range(count):
-            line = t.wait_for_line(lambda L: L.startswith("T:RXMSG"), timeout=2)
-            if line:
-                rx_msgs.append(line)
+        for _ in range(min(count, RX_DUMP_ENTRY_LIMIT)):
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            line = t.wait_for_line(
+                lambda L: L.startswith("T:RXMSG"),
+                timeout=min(2.0, remaining),
+            )
+            if not line:
+                break
+            rx_msgs.append(line)
         for line in rx_msgs:
             if expected_substring in line:
                 log("HARNESS", f"Pyxis RX confirmed: {line}")
                 return line
-        time.sleep(2.0)
+        remaining = deadline - time.time()
+        if remaining > 0:
+            time.sleep(min(2.0, remaining))
     return None
 
 
@@ -417,6 +455,9 @@ def main():
         t.close()
         return 1
 
+    # The reset above is intentional. Arm after boot so every later reset,
+    # crash, or serial reader error is visible, including during the probe.
+    t.arm_fault_monitor()
     wait_for_tcp_link(t, timeout=30)
     time.sleep(2.0)
 
@@ -532,12 +573,19 @@ def main():
         log("HARNESS", f"FAIL [bz2-probe]: T:SEND BZ2PROBE returned {probe_resp!r}")
         fails += 1
 
+    probe_faults = drain_and_log_faults(t)
+    if probe_faults:
+        fails += len(probe_faults)
+        bot.terminate()
+        bot_fh.close()
+        t.close()
+        return 1
+
     # 5. Round-trip tests. DIRECT + OPPORTUNISTIC always run; PROPAGATED runs
     #    only when PYXIS_PROPAGATION_NODE_HEX is set (deployment-specific hash
     #    kept out of source). Runs one pass minimum, then loops for --soak-hours.
-    #    Initial harness reset/boot evidence is intentionally ignored; every
-    #    crash or reset after this point is a stability failure.
-    t.arm_fault_monitor()
+    #    The monitor was armed after intentional boot and before this probe;
+    #    every subsequent crash, reset, or serial error is a stability failure.
     deadline = time.time() + args.soak_hours * 3600
     round_n = 0
     payloads = [
@@ -678,16 +726,17 @@ def main():
             log("HARNESS", f"=== Round {round_n} / {label}: PASS "
                            f"(total: {successes} pass, {fails} fail) ===")
 
-        # Fault lines are mirrored by the serial reader before command polling
-        # can consume them, so a reset cannot hide inside send_command().
-        for line in t.drain_faults():
-            log("HARNESS", f"CRASH/reset detected: {line}")
-            fails += 1
+        # The serial reader mirrors fault lines before command polling can
+        # consume them. Observe the whole cadence interval, including its end,
+        # so a late reset cannot be hidden by the final success report.
+        faults = observe_faults(t, args.cadence)
+        if faults:
+            fails += len(faults)
             deadline = 0
             break
 
-        time.sleep(args.cadence)
-
+    final_faults = drain_and_log_faults(t)
+    fails += len(final_faults)
     log("HARNESS", f"Soak complete. successes={successes} fails={fails}")
     bot.terminate()
     bot_fh.close()
