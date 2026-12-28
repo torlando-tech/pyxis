@@ -104,6 +104,13 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Checkout pinned microReticulum reference
+        uses: actions/checkout@v4
+        with:
+          repository: torlando-tech/microReticulum
+          ref: 9dd3fa664792d23d6941985edc70aea05b77dcbc
+          path: .ci/microReticulum
+
       - name: Checkout pinned microLXMF reference
         uses: actions/checkout@v4
         with:
@@ -114,6 +121,7 @@ jobs:
       - name: Verify pinned source and bridge prerequisites
         env:
           PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
         run: |
           expected="$(python3 -c 'import re; print(re.search(r"https://github\.com/torlando-tech/microLXMF\.git#([0-9a-f]{40})", open("platformio.ini").read()).group(1))')"
           actual="$(git -C "$PYXIS_MICROLXMF_SRC" rev-parse HEAD)"
@@ -121,6 +129,13 @@ jobs:
             echo "microLXMF checkout $actual does not match platformio.ini pin $expected" >&2
             exit 1
           fi
+          expected_mr="$(python3 -c 'import re; print(re.search(r"https://github\.com/torlando-tech/microReticulum\.git#([0-9a-f]{40})", open("platformio.ini").read()).group(1))')"
+          actual_mr="$(git -C "$PYXIS_MICRORETICULUM_SRC" rev-parse HEAD)"
+          if [ "$actual_mr" != "$expected_mr" ]; then
+            echo "microReticulum checkout $actual_mr does not match platformio.ini pin $expected_mr" >&2
+            exit 1
+          fi
+          test -f "$PYXIS_MICRORETICULUM_SRC/src/microReticulum/Utilities/Memory.h"
           test -f "$PYXIS_MICROLXMF_SRC/conformance-bridge/CMakeLists.txt"
           test -f "$PYXIS_MICROLXMF_SRC/src/LXMF/LXMessage.cpp"
           for tool in cc c++ cmake git; do
@@ -136,6 +151,7 @@ jobs:
       - name: Run pinned microLXMF native test
         env:
           PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
         run: |
           set -o pipefail
           PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q -rs tests/reference/test_microlxmf_telemetry_field.py \
