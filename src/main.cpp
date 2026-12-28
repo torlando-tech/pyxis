@@ -113,6 +113,7 @@
 // These headers provide no-op macros when their release flags are disabled.
 #include <Instrumentation/MemoryMonitor.h>
 #include <Instrumentation/BootProfiler.h>
+#include <Instrumentation/StackTelemetry.h>
 
 // Firmware version for web flasher detection
 #ifndef FIRMWARE_VERSION
@@ -194,6 +195,7 @@ static esp_reset_reason_t g_boot_reset_reason = ESP_RST_UNKNOWN;
 static uint8_t g_boot_lxst_step = 0;
 static uint32_t g_boot_lxst_heap = 0;
 static uint32_t g_boot_lxst_stack = 0;
+static bool g_boot_lxst_stack_legacy = false;
 
 extern "C" void pyxis_audio_phase(uint32_t phase) {
     g_audio_phase = phase;
@@ -925,9 +927,10 @@ void on_wifi_connected() {
 #endif
         if (g_boot_reset_reason != ESP_RST_POWERON || g_boot_lxst_step > 0 ||
                 g_audio_phase_magic == AUDIO_PHASE_MAGIC) {
-            WARNINGF("BOOT CRASH EVIDENCE: reset=%d lxst_step=%u heap=%u stack=%u audio_phase=%u",
+            const char* stack_label = g_boot_lxst_stack_legacy ? "stack_legacy_4x" : "stack_bytes";
+            WARNINGF("BOOT CRASH EVIDENCE: reset=%d lxst_step=%u heap=%u %s=%u audio_phase=%u",
                      (int)g_boot_reset_reason, (unsigned)g_boot_lxst_step,
-                     (unsigned)g_boot_lxst_heap, (unsigned)g_boot_lxst_stack,
+                     (unsigned)g_boot_lxst_heap, stack_label, (unsigned)g_boot_lxst_stack,
                      g_audio_phase_magic == AUDIO_PHASE_MAGIC ? (unsigned)g_audio_phase : 0U);
             g_audio_phase_magic = 0;
         }
@@ -1848,11 +1851,15 @@ void setup() {
         g_boot_lxst_step = step;
         if (step > 0) {
             uint32_t heap = _dbg.getUInt("heap", 0);
-            uint32_t stack = _dbg.getUInt("stack", 0);
+            const RNS::Instrumentation::StackTelemetryRecord stack_record =
+                RNS::Instrumentation::readStackTelemetry(_dbg);
             g_boot_lxst_heap = heap;
-            g_boot_lxst_stack = stack;
-            char buf[80];
-            snprintf(buf, sizeof(buf), "LXST CRASH: last step=%u heap=%u stack=%u", step, heap, stack);
+            g_boot_lxst_stack = stack_record.bytes;
+            g_boot_lxst_stack_legacy = stack_record.legacy_scaled;
+            char buf[112];
+            const char* stack_label = stack_record.legacy_scaled ? "stack_legacy_4x" : "stack_bytes";
+            snprintf(buf, sizeof(buf), "LXST CRASH: last step=%u heap=%u %s=%u",
+                     step, heap, stack_label, stack_record.bytes);
             WARNING(buf);
         }
         _dbg.end();
@@ -3369,12 +3376,12 @@ void loop() {
         uint32_t min_heap = ESP.getMinFreeHeap();
         uint32_t max_block = ESP.getMaxAllocHeap();
         int32_t delta = (last_free_heap > 0) ? ((int32_t)free_heap - (int32_t)last_free_heap) : 0;
-        UBaseType_t stack_hwm = uxTaskGetStackHighWaterMark(NULL);
+        uint32_t stack_hwm = RNS::Instrumentation::stackHighWaterMarkBytes(nullptr);
 
         {
             char diag[192];
             int n = snprintf(diag, sizeof(diag),
-                "[HEAP] free=%u min=%u max_block=%u delta=%+d stack_hwm=%u step=%u",
+                "[HEAP] free=%u min=%u max_block=%u delta=%+d stack_hwm_bytes=%u step=%u",
                 free_heap, min_heap, max_block, delta, stack_hwm, (unsigned)loop_step);
             Serial.println(diag);
             udp_send(diag, n);
