@@ -256,6 +256,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -283,11 +284,28 @@ jobs:
       # Use a like-for-like known-good production build as the baseline. The
       # base tdeck-test target has a pre-existing private-access compile error;
       # the test target above is still compiled and checked independently.
+      - name: Resolve pre-change known-good base SHA
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base_sha="$PR_BASE_SHA"
+          else
+            # Never resolve the current main tip: on a direct push it is the
+            # change being tested, which would hide its memory growth.
+            base_sha="$(git rev-parse "${AFTER_SHA}^{commit}^")"
+          fi
+          git cat-file -e "${base_sha}^{commit}"
+          echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout base branch
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.event_name == 'pull_request' && github.base_ref || 'main' }}
+          ref: ${{ steps.base.outputs.sha }}
           path: base
           submodules: recursive
           fetch-depth: 1
