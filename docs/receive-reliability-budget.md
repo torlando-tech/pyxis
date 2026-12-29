@@ -16,12 +16,12 @@
 
 Upstream PR: https://github.com/torlando-tech/microReticulum/pull/5
 Branch: `fix/resource-allocation-accounting`
-Final head: `96a154f92c4670f20603930c3afcab7fd12761bd`
+Final head: `7bc9568d891cd6014b90fae5e8c94168d759c29b`
 Pinned basis: `9dd3fa664792d23d6941985edc70aea05b77dcbc`
 
-Changed files: `src/microReticulum/Resource.cpp`, `src/microReticulum/Cryptography/BZ2.cpp`, `test/test_crypto/test_crypto.cpp`, and `test/test_resource_advertisement/test_resource_advertisement.cpp`.
+Changed files: `.github/workflows/cmake-single-platform.yml`, `platformio.ini`, `src/microReticulum/Cryptography/BZ2.cpp`, `src/microReticulum/Link.cpp`, `src/microReticulum/Link.h`, `src/microReticulum/LinkData.h`, `src/microReticulum/Resource.cpp`, `src/microReticulum/Resource.h`, `test/test_crypto/test_crypto.cpp`, `test/test_resource_advertisement/test_resource_advertisement.cpp`, and `tools/test_bz2_cleanup.py`.
 
-The change is policy-neutral: it adds overflow-safe geometry rejection, plain/decoded output consistency checks, cancellation before proof on assembly failures, native BZ2 span/heuristic overflow guards, and non-ESP32 Arduino heap-allocation guards for compression and decompression. It does **not** select a direct-LXMF device cap, impose a transfer-byte ceiling, or update a Pyxis dependency pin.
+The final revision adds configurable transfer and decompressed-output limits, rejects oversized resources during admission before part allocation, and bounds BZ2 streaming output. Allocation failures use RAII to clean up the decoder and output buffer; recovery coverage exercises repeated failed attempts followed by a valid delivery. Link and request limits use the smallest applicable nonzero value independently for transfer and decoded sizes, with transport-overhead coverage. It does **not** select a direct-LXMF device cap or update a Pyxis dependency pin: Pyxis remains pinned at `9dd3fa664792d23d6941985edc70aea05b77dcbc`, and dependency integration is a separate change.
 
 ## Host and release evidence
 
@@ -31,7 +31,7 @@ The change is policy-neutral: it adds overflow-safe geometry rejection, plain/de
 - `pio run -e tdeck`: **success**; RAM 76,648/327,680 bytes, flash 3,002,661/3,145,728 bytes.
 - `pio run -e tdeck-release`: **success**; RAM 75,000/327,680 bytes, flash 2,992,565/3,145,728 bytes.
 - `python3 tools/audit_release_build.py`: **passed**; audited firmware size 2,992,928 bytes.
-- Final focused upstream native tests: `test_resource_advertisement` **8/8 passed** and `test_crypto` **12/12 passed**.
+- Final upstream native17 CI: `test_resource_advertisement` **23/23 passed** and `test_crypto` **12/12 passed**.
 - `git diff --check`: **passed** for the Pyxis and upstream worktrees.
 
 ## Skipped hardware and next decision
