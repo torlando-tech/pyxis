@@ -469,6 +469,17 @@ void TCPClientInterface::disconnect() {
 }
 
 void TCPClientInterface::handle_disconnect() {
+    // The normal loop budget can leave complete frames buffered when EOF or a
+    // socket error is observed. Drain them before disconnect() clears the
+    // buffer, but do not recursively drain when a transport callback causes a
+    // send error and re-enters handle_disconnect().
+    if (_draining_frames) return;
+    _draining_frames = true;
+    while (contains_complete_hdlc_frame(_frame_buffer)) {
+        extract_and_process_frames();
+    }
+    _draining_frames = false;
+
 #ifdef ARDUINO
     // Called on the main loop while CONNECTED. Close the socket and hand it back
     // to tcp_task (DISCONNECTED) for a fresh connect.

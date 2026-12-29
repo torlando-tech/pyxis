@@ -161,6 +161,9 @@ private:
 
     // HDLC frame buffer for partial frame reassembly
     RNS::Bytes _frame_buffer;
+    // Prevents send callbacks during disconnect draining from recursively
+    // draining and clearing the same buffer.
+    bool _draining_frames = false;
 
     // Read buffer for incoming data
     RNS::Bytes _read_buffer;
