@@ -64,6 +64,7 @@ public:
     using SendMessageCallback = std::function<bool(const String& content)>;
     using CallCallback = std::function<void()>;
     using LocationCallback = std::function<void()>;
+    using MarkReadCallback = std::function<void(const RNS::Bytes&)>;
 
     /**
      * Create chat screen
@@ -182,6 +183,10 @@ public:
     void set_call_callback(CallCallback callback);
     void set_location_callback(LocationCallback callback);
 
+    // Queue a mark-read after a user-driven reverse page reaches the newest
+    // window. UIManager owns the route/peer check and the existing queue.
+    void set_mark_read_callback(MarkReadCallback callback);
+
     /**
      * Show the screen
      */
@@ -243,6 +248,7 @@ private:
     SendMessageCallback _send_message_callback;
     CallCallback _call_callback;
     LocationCallback _location_callback;
+    MarkReadCallback _mark_read_callback;
 
     // UI construction
     void create_header();

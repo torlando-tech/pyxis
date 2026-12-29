@@ -5,6 +5,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHAT_CPP = REPO_ROOT / "lib/tdeck_ui/UI/LXMF/ChatScreen.cpp"
 CHAT_H = REPO_ROOT / "lib/tdeck_ui/UI/LXMF/ChatScreen.h"
+UI_MANAGER = REPO_ROOT / "lib/tdeck_ui/UI/LXMF/UIManager.cpp"
 
 
 def function_body(source: str, signature: str, next_signature: str) -> str:
@@ -57,6 +58,49 @@ def test_initial_background_fill_stays_at_newest_message():
     user_fill = on_scroll.index("_bg_fill_active.store(true)")
     stop_pinning = on_scroll.index("_keep_bottom_during_background_fill.store(false)")
     assert stop_pinning < user_fill
+
+
+def test_deferred_arrival_requests_read_only_after_newest_page_commit():
+    source = CHAT_CPP.read_text()
+    header = CHAT_H.read_text()
+    ui_source = UI_MANAGER.read_text()
+
+    load = function_body(
+        source,
+        "void ChatScreen::load_more_messages(",
+        "void ChatScreen::scroll_to_bottom()",
+    )
+    add = function_body(
+        source,
+        "bool ChatScreen::add_message(",
+        "void ChatScreen::update_message_status(",
+    )
+
+    # A live arrival still returns false without requesting read while an
+    # older window is rendered. The existing immediate-arrival path in
+    # UIManager remains responsible for that case.
+    assert "using MarkReadCallback = std::function<void(const RNS::Bytes&)>;" in header
+    assert "void set_mark_read_callback(MarkReadCallback callback);" in header
+    assert "_mark_read_callback" not in add
+
+    # Only a committed reverse page that actually reaches the newest boundary
+    # may request read. In particular, a stale metadata commit returns before
+    # this branch and cannot notify for a newly opened peer.
+    reverse_commit = load[load.rindex("    if (reverse) {"):]
+    callback = reverse_commit.index("_mark_read_callback(_peer_hash);")
+    assert "_window.at_newest()" in reverse_commit[:callback]
+    assert reverse_commit.index("_window.set_range") < callback
+    assert callback < reverse_commit.index("_loading_more = false")
+
+    # The callback is a queue request, not a store write. UIManager admits it
+    # only while the same peer's chat route is visible, so a stale or hidden
+    # page cannot clear another conversation's unread badge.
+    setup_start = ui_source.index("    _chat_screen->set_mark_read_callback(")
+    setup_end = ui_source.index("    _chat_screen->set_send_message_callback(", setup_start)
+    callback_setup = ui_source[setup_start:setup_end]
+    assert "if (_navigation.current() == Route::CHAT &&" in callback_setup
+    assert "_current_peer_hash == peer_hash" in callback_setup
+    assert "_conversation_list_screen->request_mark_read(peer_hash);" in callback_setup
 
 
 def test_user_newer_page_preserves_viewport_anchor():

@@ -557,6 +557,15 @@ bool UIManager::init() {
         [this]() { on_back_to_conversation_list(); }
     );
 
+    _chat_screen->set_mark_read_callback(
+        [this](const Bytes& peer_hash) {
+            if (_navigation.current() == Route::CHAT &&
+                _current_peer_hash == peer_hash && _conversation_list_screen) {
+                _conversation_list_screen->request_mark_read(peer_hash);
+            }
+        }
+    );
+
     _chat_screen->set_send_message_callback(
         [this](const String& content) { return on_send_message_from_chat(content); }
     );

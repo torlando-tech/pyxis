@@ -593,6 +593,9 @@ void ChatScreen::load_more_messages(size_t batch) {
             }
         }
         _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
+        if (_window.at_newest() && _mark_read_callback) {
+            _mark_read_callback(_peer_hash);
+        }
         if (items.empty() && _window.messages().empty()) {
             size_t recovery_end = 0;
             if (_window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)) {
@@ -934,6 +937,10 @@ void ChatScreen::set_call_callback(CallCallback callback) {
 
 void ChatScreen::set_location_callback(LocationCallback callback) {
     _location_callback = callback;
+}
+
+void ChatScreen::set_mark_read_callback(MarkReadCallback callback) {
+    _mark_read_callback = callback;
 }
 
 void ChatScreen::show() {
