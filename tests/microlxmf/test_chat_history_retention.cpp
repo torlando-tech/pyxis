@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -231,6 +232,10 @@ struct Item {
 class ChatWindowAdapter {
 public:
     void arrive(const LXMessage& message) {
+        if (std::find(ui_history.begin(), ui_history.end(), message.hash()) !=
+            ui_history.end()) {
+            return;
+        }
         // A live arrival invalidates an in-flight page. Keep only an empty
         // reverse recovery fill armed; its stale commit is still rejected.
         const bool keep_empty_recovery = window.messages().empty() &&
@@ -417,6 +422,19 @@ int main() {
                 CHECK(entry.first.toHex() != hash);
             }
         }
+
+        // Router deduplication can expire while the message is still retained.
+        // The real store accepts the duplicate save without changing its index;
+        // the UI must likewise leave its history and rendered-row tracking alone.
+        const LXMessage duplicate = store.load_message(stored.back());
+        CHECK(duplicate.hash() == stored.back());
+        CHECK(store.save_message(duplicate));
+        CHECK(store.get_messages_for_conversation(peer) == stored);
+        adapter.arrive(duplicate);
+        CHECK(adapter.ui_history == stored);
+        CHECK(adapter.window.all_count() == stored.size());
+        CHECK(adapter.window.size() == adapter.window.row_count());
+        CHECK(adapter.live_rows.size() == adapter.window.size());
 
         // Older retained history remains readable through the archive tier.
         CHECK(store.load_message_metadata(adapter.ui_history.front()).valid);

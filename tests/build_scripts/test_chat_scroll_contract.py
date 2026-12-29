@@ -59,6 +59,18 @@ def test_initial_background_fill_stays_at_newest_message():
     assert stop_pinning < user_fill
 
 
+def test_user_newer_page_preserves_viewport_anchor():
+    source = CHAT_CPP.read_text()
+    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
+
+    # A cold-open fill opts into bottom pinning in prepare_conversation(). A
+    # user paging newer from a bounded older window must instead keep the
+    # surviving row anchor through load_more_messages()' restoration path.
+    reverse_page = on_scroll[on_scroll.index("    } else if (at_bottom"):]
+    assert "screen->_keep_bottom_during_background_fill.store(false);" in reverse_page
+    assert "screen->_keep_bottom_during_background_fill.store(true);" not in reverse_page
+
+
 def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     source = CHAT_CPP.read_text()
     header = CHAT_H.read_text()
@@ -99,6 +111,7 @@ def test_add_message_reports_only_actual_row_rendering():
     assert "bool add_message(const ::LXMF::LXMessage& message, bool outgoing);" in header
     assert "return false;" in add
     assert "return was_newest;" in add
+    assert "std::find(_all_message_hashes.begin()" in add
 
 
 def test_show_resolves_hidden_layout_before_presenting_newest_message():

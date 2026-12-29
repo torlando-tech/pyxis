@@ -1969,6 +1969,9 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Pre-graft: RNS::Identity::mark_persistent — fork-only. See note above.
     // (void)RNS::Identity::mark_persistent(message.source_hash());
 
+    const bool duplicate_message =
+        _store.get_conversation_info(message.source_hash()).has_message(message.hash());
+
     // Save to store — no LVGL lock; LittleFS GC is allowed to take its
     // time without freezing the UI thread. Do not present an in-memory-only
     // message as durable conversation history.
@@ -1979,25 +1982,31 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         return;
     }
 
+    if (duplicate_message) return;
+
     // Take the LVGL lock now for the UI-touching code below.
     LVGL_LOCK();
 
     // Update UI if we're viewing this conversation
     bool viewing_this_chat = (_navigation.current() == Route::CHAT && _current_peer_hash == message.source_hash());
+    bool rendered_immediately = false;
     if (viewing_this_chat) {
-        _chat_screen->add_message(message, false);
-        // The user is watching this conversation land, so it's read.
-        // Defers the index commit to UIManager::update() like the
-        // click-path badge clear.
-        if (_conversation_list_screen) {
+        // Only an immediately rendered row means the user is watching this
+        // conversation land, so it's read. Deferred rendering and duplicate
+        // arrivals leave the unread state intact. The index commit is deferred
+        // to UIManager::update() like the click-path badge clear.
+        rendered_immediately = _chat_screen->add_message(message, false);
+        if (rendered_immediately && _conversation_list_screen) {
             _conversation_list_screen->request_mark_read(message.source_hash());
         }
     }
 
-    // Play notification sound if enabled and not viewing this conversation
+    // Play notification sound if enabled and the conversation is hidden or
+    // the arrival could not be rendered immediately.
     if (_settings_screen) {
         const auto& settings = _settings_screen->get_settings();
-        if (settings.notification_sound && !viewing_this_chat) {
+        if (settings.notification_sound &&
+            (!viewing_this_chat || !rendered_immediately)) {
             Notification::tone_play(1000, 100, settings.notification_volume);  // 1kHz beep, 100ms
         }
     }
@@ -2018,9 +2027,13 @@ void UIManager::on_message_delivered(::LXMF::LXMessage& message) {
     INFO(msg.c_str());
 
     LVGL_LOCK();
-    // Update UI if we're viewing this conversation
+    // Update the visible row immediately. A hidden chat retains its prepared
+    // rows after hide(); invalidate them so a same-peer reopen reloads the
+    // DELIVERED metadata even though the conversation hash index is unchanged.
     if (_navigation.current() == Route::CHAT && _current_peer_hash == message.destination_hash()) {
         _chat_screen->update_message_status(message.hash(), true);
+    } else if (_current_peer_hash == message.destination_hash()) {
+        _chat_screen->refresh();
     }
 }
 
@@ -2038,9 +2051,13 @@ void UIManager::on_message_failed(::LXMF::LXMessage& message) {
     }
 
     LVGL_LOCK();
-    // Update UI if we're viewing this conversation
+    // Update the visible row immediately. A hidden chat retains its prepared
+    // rows after hide(); invalidate them so a same-peer reopen reloads the
+    // FAILED metadata even though the conversation hash index is unchanged.
     if (_navigation.current() == Route::CHAT && _current_peer_hash == message.destination_hash()) {
         _chat_screen->update_message_status(message.hash(), false);
+    } else if (_current_peer_hash == message.destination_hash()) {
+        _chat_screen->refresh();
     }
 }
 

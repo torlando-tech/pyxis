@@ -102,8 +102,8 @@ public:
      * Add a new message to the chat
      * @param message LXMF message to add
      * @param outgoing true if message is outgoing
-     * @return true when a row was rendered immediately; false when rendering
-     *         was deferred while viewing older history
+     * @return true when a row was rendered immediately; false for a duplicate
+     *         arrival or when rendering was deferred while viewing older history
      */
     bool add_message(const ::LXMF::LXMessage& message, bool outgoing);
 

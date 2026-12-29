@@ -6,6 +6,8 @@
 
 #ifdef ARDUINO
 
+#include <algorithm>
+
 #include <microReticulum/Log.h>
 #include <microReticulum/Identity.h>
 #include "../LVGL/LVGLInit.h"
@@ -665,7 +667,8 @@ void ChatScreen::on_scroll(lv_event_t* event) {
     } else if (at_bottom && screen->_window.end() < screen->_all_message_hashes.size()) {
         // A bounded older window may have evicted its newest rows. Paging at
         // the bottom walks back toward the live end without reloading storage.
-        screen->_keep_bottom_during_background_fill.store(true);
+        // Keep the current row anchored; only cold-open background fill pins.
+        screen->_keep_bottom_during_background_fill.store(false);
         screen->_bg_fill_reverse.store(true);
         const size_t remaining = screen->_all_message_hashes.size() - screen->_window.end();
         screen->_bg_fill_target = remaining > MESSAGES_PER_PAGE
@@ -773,6 +776,12 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     LVGL_LOCK();
     MessageItem item;
     item.message_hash = message.hash();
+    // save_message() reports success for an existing hash without changing the
+    // store's conversation index. Keep the UI index and row map in lockstep.
+    if (std::find(_all_message_hashes.begin(), _all_message_hashes.end(),
+                  item.message_hash) != _all_message_hashes.end()) {
+        return false;
+    }
 
     Pyxis::Chat::ChatPreview preview;
     Pyxis::Chat::makeChatPreview(message.content().data(), message.content().size(), preview);
