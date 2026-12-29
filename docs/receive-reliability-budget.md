@@ -14,9 +14,9 @@
 
 ## E upstream change (not integrated into Pyxis pins)
 
-Upstream PR: https://github.com/torlando-tech/microReticulum/pull/5  
-Branch: `fix/resource-allocation-accounting`  
-Final head: `96a154f92c4670f20603930c3afcab7fd12761bd`  
+Upstream PR: https://github.com/torlando-tech/microReticulum/pull/5
+Branch: `fix/resource-allocation-accounting`
+Final head: `96a154f92c4670f20603930c3afcab7fd12761bd`
 Pinned basis: `9dd3fa664792d23d6941985edc70aea05b77dcbc`
 
 Changed files: `src/microReticulum/Resource.cpp`, `src/microReticulum/Cryptography/BZ2.cpp`, `test/test_crypto/test_crypto.cpp`, and `test/test_resource_advertisement/test_resource_advertisement.cpp`.
