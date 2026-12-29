@@ -150,8 +150,16 @@ def test_pr_budget_gate_is_mandatory_and_uses_the_base_branch():
     base_checkout = next(
         step for step in job["steps"] if step.get("name") == "Checkout base branch"
     )
-    assert "github.base_ref" in base_checkout["with"]["ref"]
+    resolve = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Resolve pre-change known-good base SHA"
+    )
+    assert base_checkout["with"]["ref"] == "${{ steps.base.outputs.sha }}"
     assert base_checkout["with"]["path"] == "base"
+    assert resolve["env"]["PR_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
+    assert resolve["env"]["AFTER_SHA"] == "${{ github.event.after }}"
+    assert 'git rev-parse "${AFTER_SHA}^{commit}^"' in resolve["run"]
 
     for name in (
         "Check tdeck-test slot and effective configuration",
