@@ -474,6 +474,10 @@ void TCPClientInterface::handle_disconnect() {
     // buffer, but do not recursively drain when a transport callback causes a
     // send error and re-enters handle_disconnect().
     if (_draining_frames) return;
+    if (_frame_callback_active) {
+        _disconnect_pending = true;
+        return;
+    }
     _draining_frames = true;
     while (contains_complete_hdlc_frame(_frame_buffer)) {
         extract_and_process_frames();
@@ -890,7 +894,13 @@ void TCPClientInterface::extract_and_process_frames() {
 #endif
         }
         DEBUG(toString() + ": Received frame, " + std::to_string(unescaped.size()) + " bytes");
+        _frame_callback_active = true;
         InterfaceImpl::handle_incoming(unescaped);
+        _frame_callback_active = false;
+        if (_disconnect_pending) {
+            _disconnect_pending = false;
+            handle_disconnect();
+        }
     }
 }
 

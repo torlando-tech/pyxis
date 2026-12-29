@@ -164,6 +164,9 @@ private:
     // Prevents send callbacks during disconnect draining from recursively
     // draining and clearing the same buffer.
     bool _draining_frames = false;
+    // Defers disconnect draining while an incoming callback is active.
+    bool _frame_callback_active = false;
+    bool _disconnect_pending = false;
 
     // Read buffer for incoming data
     RNS::Bytes _read_buffer;

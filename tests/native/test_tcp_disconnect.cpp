@@ -108,6 +108,58 @@ int main() {
 
     RNS::InterfaceImpl::incoming_callback = nullptr;
     client.stop();
+
+    // A send failure during the first normal frame callback must not recursively
+    // drain the remaining frames before that callback returns.
+    incoming_depth = 0;
+    max_incoming_depth = 0;
+    send_error_observed = false;
+    received.clear();
+
+    int first_frame_sockets[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, first_frame_sockets) != 0) {
+        std::fprintf(stderr, "first-frame socketpair failed\n");
+        return 1;
+    }
+
+    TestTCPClientInterface first_frame_client;
+    first_frame_client._socket = first_frame_sockets[0];
+    first_frame_client._online = true;
+    close(first_frame_sockets[1]);
+
+    RNS::Bytes first_frame_wire;
+    for (uint8_t i = 0; i < 3; ++i) {
+        uint8_t payload[18];
+        std::fill(std::begin(payload), std::end(payload), i);
+        RNS::Bytes packet(payload, sizeof(payload));
+        first_frame_wire.append(RNS::HDLC::frame(packet));
+    }
+    first_frame_client._frame_buffer = first_frame_wire;
+
+    RNS::InterfaceImpl::incoming_callback = [](RNS::InterfaceImpl& base,
+                                                const RNS::Bytes& data) {
+        auto& client = static_cast<TestTCPClientInterface&>(base);
+        ++incoming_depth;
+        max_incoming_depth = std::max(max_incoming_depth, incoming_depth);
+        received.push_back(data.data()[0]);
+        if (received.size() == 1) {
+            uint8_t payload[18] = {};
+            RNS::Bytes response(payload, sizeof(payload));
+            send_error_observed = !client.send_outgoing(response);
+        }
+        --incoming_depth;
+    };
+
+    first_frame_client.loop();
+
+    expect(send_error_observed, "first-frame send error reaches disconnect handling");
+    expect(max_incoming_depth == 1, "first-frame send error does not recursively drain");
+    expect(received.size() == 3, "first-frame send error drains buffered frames");
+    expect(first_frame_client._socket == -1 && !first_frame_client._online,
+           "first-frame send error closes the transport");
+
+    RNS::InterfaceImpl::incoming_callback = nullptr;
+    first_frame_client.stop();
     std::printf("%d passed, %d failed\n", passed, failed);
-    return failed == 0 && passed == 5 ? 0 : 1;
+    return failed == 0 && passed == 9 ? 0 : 1;
 }
