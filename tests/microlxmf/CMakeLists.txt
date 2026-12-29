@@ -82,7 +82,8 @@ target_compile_definitions(test_chat_history_retention PRIVATE
     NATIVE=1
 )
 target_compile_options(test_chat_history_retention PRIVATE
-    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+    -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-variable
+    -Wno-cpp -Wno-sign-compare -Wno-missing-field-initializers
     -fsanitize=address,undefined
     -fno-omit-frame-pointer
 )

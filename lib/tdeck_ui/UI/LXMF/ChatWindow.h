@@ -100,6 +100,19 @@ public:
         return was_newest;
     }
 
+    // Describe a bounded newer page when retention has removed every rendered
+    // row but the complete index still has retained messages. The caller owns
+    // scheduling and metadata loading; the complete index is not changed.
+    bool replacement_page(size_t page_size, size_t* end) const {
+        if (page_size == 0 || !_messages.empty() || _all_count == 0 ||
+            _end >= _all_count) {
+            return false;
+        }
+        const size_t remaining = _all_count - _end;
+        *end = remaining > page_size ? _end + page_size : _all_count;
+        return true;
+    }
+
     // Prepending evicts the newest rendered row when full. Appending evicts
     // the oldest rendered row when full. The returned row belongs to the
     // eviction and remains owned by the caller (for example, an LVGL object).

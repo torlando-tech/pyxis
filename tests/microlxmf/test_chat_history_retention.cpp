@@ -231,6 +231,14 @@ struct Item {
 class ChatWindowAdapter {
 public:
     void arrive(const LXMessage& message) {
+        // A live arrival invalidates an in-flight page. Keep only an empty
+        // reverse recovery fill armed; its stale commit is still rejected.
+        const bool keep_empty_recovery = window.messages().empty() &&
+                                         fill_active && fill_reverse &&
+                                         !window.at_newest();
+        if (!keep_empty_recovery) {
+            fill_active = false;
+        }
         Item item{message.hash(), 0, false};
         ui_history.push_back(item.message_hash);
         size_t evicted_count = 0;
@@ -242,6 +250,13 @@ public:
         }
         item.history_index = ui_history.size() - 1;
         for (int row : evicted_rows) live_rows.erase(row);
+        size_t recovery_end = 0;
+        if (!was_newest && evicted_count > 0 &&
+            window.replacement_page(10, &recovery_end)) {
+            fill_reverse = true;
+            fill_target = recovery_end;
+            fill_active = true;
+        }
         if (was_newest) {
             const int row = next_row++;
             int evicted_row = -1;
@@ -249,6 +264,51 @@ public:
             if (evicted_row >= 0) live_rows.erase(evicted_row);
             live_rows.insert(row);
         }
+    }
+
+    bool olderPage(size_t batch = 10) {
+        const size_t old_start = window.start();
+        if (old_start == 0) {
+            return false;
+        }
+        const size_t new_start = old_start > batch ? old_start - batch : 0;
+        for (size_t i = old_start; i > new_start;) {
+            --i;
+            Item item{ui_history[i], i, false};
+            const int row = next_row++;
+            int evicted_row = -1;
+            window.push_front(item, row, &evicted_row);
+            if (evicted_row >= 0) live_rows.erase(evicted_row);
+            live_rows.insert(row);
+        }
+        window.set_range(new_start, window.end(), window.all_count());
+        return true;
+    }
+
+    // Main-loop update seam: a scheduled newer page is streamed without any
+    // LVGL scroll event. Arrivals invalidate the active page just as
+    // ChatScreen::add_message() does.
+    void tick() {
+        if (!fill_active || !fill_reverse) {
+            return;
+        }
+        fill_active = false;
+        if (window.end() >= fill_target) {
+            return;
+        }
+        const size_t remaining = fill_target - window.end();
+        const size_t count = remaining < 2 ? remaining : 2;
+        const size_t new_end = window.end() + count;
+        for (size_t i = window.end(); i < new_end; ++i) {
+            Item item{ui_history[i], i, false};
+            const int row = next_row++;
+            int evicted_row = -1;
+            window.push_back(item, row, &evicted_row);
+            if (evicted_row >= 0) live_rows.erase(evicted_row);
+            live_rows.insert(row);
+        }
+        window.set_range(window.start(), new_end, window.all_count());
+        fill_active = window.end() < fill_target;
     }
 
     bool markDelivered(const Bytes& hash) {
@@ -266,6 +326,9 @@ public:
     std::vector<Bytes> ui_history;
     std::set<int> live_rows;
     int next_row = 1;
+    bool fill_active = false;
+    bool fill_reverse = false;
+    size_t fill_target = 0;
 };
 
 #define CHECK(expression) \
@@ -362,6 +425,46 @@ int main() {
         CHECK(store.load_message_content(adapter.ui_history.front()) ==
               "msg-" + std::to_string(1000 - MAX_MESSAGES_PER_CONVERSATION));
         CHECK(adapter.markDelivered(stored.back()));
+
+        // View the oldest retained page, then keep arrivals coming while the
+        // main-loop update seam runs. No scroll event or manual page request
+        // is allowed to recover the window.
+        for (int page = 0; page < 30 && adapter.window.start() > 0; ++page) {
+            CHECK(adapter.olderPage());
+        }
+        std::cout << "empty-window before: rows=" << adapter.window.size()
+                  << " range=[" << adapter.window.start() << ","
+                  << adapter.window.end() << ") retained=" << adapter.ui_history.size()
+                  << " at_newest=" << adapter.window.at_newest() << '\n';
+        CHECK(adapter.window.size() == 50);
+        CHECK(adapter.window.start() == 0);
+        CHECK(!adapter.window.at_newest());
+
+        for (int i = 0; i < 300; ++i) {
+            LXMessage message = makeMessage(peer, self, 1700001000.0 + i,
+                                            "sustained-" + std::to_string(i));
+            CHECK(store.save_message(message));
+            adapter.arrive(message);
+            adapter.tick();
+            CHECK(adapter.window.size() > 0);
+            CHECK(adapter.window.start() <= adapter.window.end());
+            CHECK(adapter.window.end() <= adapter.window.all_count());
+        }
+        const std::vector<Bytes> sustained = store.get_messages_for_conversation(peer);
+        std::cout << "empty-window after: rows=" << adapter.window.size()
+                  << " range=[" << adapter.window.start() << ","
+                  << adapter.window.end() << ") retained=" << adapter.ui_history.size()
+                  << " at_newest=" << adapter.window.at_newest() << '\n';
+        CHECK(sustained.size() == MAX_MESSAGES_PER_CONVERSATION);
+        CHECK(adapter.ui_history.size() == sustained.size());
+        CHECK(adapter.window.all_count() == sustained.size());
+        CHECK(adapter.window.size() > 0);
+        CHECK(adapter.window.size() == adapter.window.row_count());
+        CHECK(adapter.live_rows.size() == adapter.window.size());
+        CHECK(adapter.window.start() <= adapter.window.end());
+        CHECK(adapter.window.end() <= adapter.window.all_count());
+        CHECK(adapter.window.start() == 0);
+        CHECK(adapter.window.end() > 0);
     } catch (const std::exception& error) {
         std::cerr << "uncaught exception: " << error.what() << '\n';
         RNS::Utilities::OS::deregister_filesystem();

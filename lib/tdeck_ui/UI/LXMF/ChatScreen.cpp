@@ -776,10 +776,18 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
 
     // A live arrival makes any in-flight page stale: its captured hash range
     // and generation predate the new history entry. Let the stale commit clear
-    // _loading_more rather than allowing a concurrent store read.
+    // _loading_more rather than allowing a concurrent store read. Keep an
+    // empty reverse fill armed so sustained arrivals cannot cancel recovery;
+    // its generation still invalidates the stale commit and the next update
+    // retries against the current retained index.
     if (_bg_fill_active.load() || _loading_more) {
+        const bool keep_empty_recovery =
+            _window.messages().empty() && _bg_fill_active.load() &&
+            _bg_fill_reverse.load() && !_window.at_newest();
         _fill_generation++;
-        _bg_fill_active.store(false);
+        if (!keep_empty_recovery) {
+            _bg_fill_active.store(false);
+        }
         _keep_bottom_during_background_fill.store(false);
     }
     // Likewise, do not let an in-flight prepare overwrite the new history.
@@ -802,6 +810,18 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             _all_message_hashes.begin() + evicted_history);
     }
     item.history_index = _all_message_hashes.size() - 1;
+    size_t recovery_end = 0;
+    if (!was_newest && evicted_history > 0 &&
+        _window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)) {
+        // Retention can remove every row while the user is viewing older
+        // history. Arm the existing main-loop pager directly: an empty list
+        // cannot be relied on to emit the scroll event that would do this.
+        // Do not pin the viewport or synthesize a scroll event here.
+        _keep_bottom_during_background_fill.store(false);
+        _bg_fill_reverse.store(true);
+        _bg_fill_target = recovery_end;
+        _bg_fill_active.store(true);
+    }
     for (lv_obj_t* evicted_row : history_evicted_rows) {
         lv_obj_del(evicted_row);
     }
