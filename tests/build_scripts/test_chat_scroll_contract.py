@@ -107,3 +107,32 @@ def test_show_resolves_hidden_layout_before_presenting_newest_message():
     unhide = show.index("lv_obj_clear_flag(_screen, LV_OBJ_FLAG_HIDDEN)")
     bottom = show.index("scroll_to_bottom()")
     assert unhide < bottom
+
+
+def test_empty_reverse_recovery_rearms_before_stopping():
+    source = CHAT_CPP.read_text()
+    tick = function_body(source, "void ChatScreen::tick_background_fill()", "void ChatScreen::load_more_messages(")
+    load = function_body(source, "void ChatScreen::load_more_messages(", "void ChatScreen::scroll_to_bottom()")
+
+    # Retention can empty the rendered window while older rows are being
+    # viewed. If every metadata entry in a recovery page is invalid, the
+    # committed page must arm the next retained page rather than waiting for
+    # a scroll event from an empty LVGL list.
+    reverse_commit = load[load.rindex("    if (reverse) {"):]
+    assert "_window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)" in reverse_commit
+    assert "_bg_fill_target = recovery_end" in reverse_commit
+    assert "_bg_fill_active.store(true)" in reverse_commit
+    assert reverse_commit.index("_bg_fill_target = recovery_end") < reverse_commit.index(
+        "_bg_fill_active.store(true)"
+    )
+    assert reverse_commit.index("_window.replacement_page") < reverse_commit.index(
+        "_loading_more = false"
+    )
+
+    # The tick must stop against the re-armed target, not the stale snapshot.
+    reverse_load = tick.rindex("load_more_messages(")
+    after_load = tick[reverse_load:]
+    assert "fill_target = _bg_fill_target" in after_load
+    assert after_load.index("fill_target = _bg_fill_target") < after_load.index(
+        "if (window_end >= fill_target)"
+    )

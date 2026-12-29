@@ -111,6 +111,20 @@ def test_same_peer_reopen_checks_live_message_index():
     )
 
 
+def test_peer_change_clears_failed_send_draft():
+    source = chat_source()
+    body = function_body(
+        source,
+        "void ChatScreen::load_conversation(",
+        "void ChatScreen::prepare_conversation()",
+    )
+    assert "const bool peer_changed = _peer_hash != peer_hash;" in body
+    peer_change = body.index("if (peer_changed) {")
+    reset = body[peer_change:body.index("}", peer_change)]
+    assert "_pending_submitted_text.clear();" in reset
+    assert 'lv_textarea_set_text(_text_area, "");' in reset
+
+
 def test_prepared_count_recorded_and_reset():
     source = chat_source()
     # Recorded at prepare commit time.

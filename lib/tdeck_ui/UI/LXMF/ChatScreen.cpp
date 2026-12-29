@@ -190,7 +190,16 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
         _prepared_message_count = 0;
     }
 
+    const bool peer_changed = _peer_hash != peer_hash;
     _peer_hash = peer_hash;
+
+    // A failed send retains its text until the main loop accepts or rejects
+    // it. Reset both that text and its completion marker when the recipient
+    // changes; a same-peer re-open must not erase a draft the user is editing.
+    if (peer_changed) {
+        _pending_submitted_text.clear();
+        lv_textarea_set_text(_text_area, "");
+    }
 
     // A peer change cancels any in-flight background fill from the
     // previous conversation (it would otherwise prepend the previous
@@ -451,6 +460,9 @@ void ChatScreen::tick_background_fill() {
     {
         LVGL_LOCK();
         window_end = _window.end();
+        // load_more_messages() may re-arm an empty reverse recovery after
+        // invalid metadata. Use the current target before deciding to stop.
+        fill_target = _bg_fill_target;
     }
     if (window_end >= fill_target) {
         _bg_fill_active.store(false);
@@ -579,6 +591,16 @@ void ChatScreen::load_more_messages(size_t batch) {
             }
         }
         _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
+        if (items.empty() && _window.messages().empty()) {
+            size_t recovery_end = 0;
+            if (_window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)) {
+                // Invalid metadata can advance an empty reverse window without
+                // rendering rows. Keep recovery alive through retained hashes
+                // instead of waiting for a scroll event from an empty list.
+                _bg_fill_target = recovery_end;
+                _bg_fill_active.store(true);
+            }
+        }
     } else {
         for (const auto& item : items) {
             lv_obj_t* row = create_message_bubble(item);
