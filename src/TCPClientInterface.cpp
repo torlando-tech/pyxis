@@ -33,6 +33,17 @@ static constexpr size_t MAX_TCP_BYTES_PER_LOOP = 4096;
 static constexpr size_t MAX_TCP_FRAMES_PER_LOOP = 32;
 static constexpr size_t MAX_TCP_FRAME_BUFFER = 16384;
 
+namespace {
+class ScopedBoolReset {
+public:
+    explicit ScopedBoolReset(bool& flag) : _flag(flag) { _flag = true; }
+    ~ScopedBoolReset() { _flag = false; }
+
+private:
+    bool& _flag;
+};
+}  // namespace
+
 #ifdef PYXIS_TCP_LIVENESS_DIAGNOSTIC
 static const char* tcp_diag_state(uint8_t state) {
     switch (state) {
@@ -478,37 +489,47 @@ void TCPClientInterface::handle_disconnect() {
         _disconnect_pending = true;
         return;
     }
-    _draining_frames = true;
-    while (contains_complete_hdlc_frame(_frame_buffer)) {
-        extract_and_process_frames();
-    }
-    _draining_frames = false;
 
+    auto cleanup = [this]() {
 #ifdef ARDUINO
-    // Called on the main loop while CONNECTED. Close the socket and hand it back
-    // to tcp_task (DISCONNECTED) for a fresh connect.
+        // Called on the main loop while CONNECTED. Close the socket and hand it back
+        // to tcp_task (DISCONNECTED) for a fresh connect.
 #ifdef PYXIS_TCP_LIVENESS_DIAGNOSTIC
-    Serial.printf("T:TCP_DROP now=%lu state=%s fd=%d connected=%d avail=%d running=%d done=%d wifi=%d "
-                  "free=%u largest=%u minimum=%u\n",
-                  static_cast<unsigned long>(millis()), tcp_diag_state(_conn_state.load()),
-                  _client.fd(), static_cast<int>(_client.connected()), _client.available(),
-                  _task_running.load(), _task_done.load(), static_cast<int>(WiFi.status()),
-                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
-                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
-                  static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+        Serial.printf("T:TCP_DROP now=%lu state=%s fd=%d connected=%d avail=%d running=%d done=%d wifi=%d "
+                      "free=%u largest=%u minimum=%u\n",
+                      static_cast<unsigned long>(millis()), tcp_diag_state(_conn_state.load()),
+                      _client.fd(), static_cast<int>(_client.connected()), _client.available(),
+                      _task_running.load(), _task_done.load(), static_cast<int>(WiFi.status()),
+                      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
 #endif
-    INFO("TCPClientInterface: Connection lost, will attempt reconnection");
-    disconnect();                     // _client.stop(), _online=false, clear buffer
-    _last_connect_attempt = millis();
-    _conn_state.store(DISCONNECTED);
-#else
-    if (_online) {
         INFO("TCPClientInterface: Connection lost, will attempt reconnection");
-        disconnect();
-        // Reset connect attempt timer to enforce wait before reconnection
-        _last_connect_attempt = static_cast<uint32_t>(Utilities::OS::time() * 1000);
-    }
+        disconnect();                 // _client.stop(), _online=false, clear buffer
+        _last_connect_attempt = millis();
+        _conn_state.store(DISCONNECTED);
+#else
+        if (_online) {
+            INFO("TCPClientInterface: Connection lost, will attempt reconnection");
+            disconnect();
+            // Reset connect attempt timer to enforce wait before reconnection
+            _last_connect_attempt = static_cast<uint32_t>(Utilities::OS::time() * 1000);
+        }
 #endif
+        _disconnect_pending = false;
+    };
+
+    try {
+        ScopedBoolReset draining_frames(_draining_frames);
+        while (contains_complete_hdlc_frame(_frame_buffer)) {
+            extract_and_process_frames();
+        }
+    } catch (...) {
+        // The guard has restored _draining_frames before cleanup runs.
+        cleanup();
+        throw;
+    }
+    cleanup();
 }
 
 #ifdef ARDUINO
@@ -894,9 +915,19 @@ void TCPClientInterface::extract_and_process_frames() {
 #endif
         }
         DEBUG(toString() + ": Received frame, " + std::to_string(unescaped.size()) + " bytes");
-        _frame_callback_active = true;
-        InterfaceImpl::handle_incoming(unescaped);
-        _frame_callback_active = false;
+        try {
+            ScopedBoolReset frame_callback_active(_frame_callback_active);
+            InterfaceImpl::handle_incoming(unescaped);
+        } catch (...) {
+            // The callback guard has restored the flag. If this was a normal
+            // frame pass, initiate cleanup now; a disconnect drain will clean
+            // up in handle_disconnect()'s exceptional exit instead.
+            if (!_draining_frames) {
+                _disconnect_pending = false;
+                handle_disconnect();
+            }
+            throw;
+        }
         if (_disconnect_pending) {
             _disconnect_pending = false;
             handle_disconnect();
