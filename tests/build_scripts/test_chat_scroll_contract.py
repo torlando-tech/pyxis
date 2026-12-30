@@ -121,6 +121,22 @@ def test_user_newer_page_preserves_viewport_anchor():
     assert "screen->_keep_bottom_during_background_fill.store(true);" not in reverse_page
 
 
+def test_user_scroll_to_current_newest_bottom_queues_mark_read():
+    source = CHAT_CPP.read_text()
+    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
+
+    # LVGL supplies an input device for a user scroll-end event, but NULL for
+    # programmatic bottom-scroll and anchor-restoration events. Only the user
+    # event may acknowledge the conversation after the newest row is reached.
+    user_event = on_scroll.index("lv_event_get_param(event) != nullptr")
+    newest = on_scroll.index("_window.at_newest()", user_event)
+    callback = on_scroll.index("screen->_mark_read_callback(screen->_peer_hash);", newest)
+    assert "user_driven && at_bottom" in on_scroll[user_event:newest]
+    # The range can reach the newest hash even when metadata was skipped. The
+    # actual last row must also be present before the visible end is readable.
+    assert "messages().back().history_index" in on_scroll[newest:callback]
+
+
 def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     source = CHAT_CPP.read_text()
     header = CHAT_H.read_text()

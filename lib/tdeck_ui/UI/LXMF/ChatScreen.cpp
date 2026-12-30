@@ -658,6 +658,10 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         return;
     }
 
+    // LVGL passes the input device for user scroll-end events, but NULL for
+    // programmatic bottom-scroll and anchor-restoration events. Only the user
+    // event may acknowledge messages after the user reaches the newest row.
+    const bool user_driven = lv_event_get_param(event) != nullptr;
     const bool at_top = lv_obj_get_scroll_top(screen->_message_list) <= 5;
     const bool at_bottom = lv_obj_get_scroll_bottom(screen->_message_list) <= 5;
 
@@ -681,6 +685,14 @@ void ChatScreen::on_scroll(lv_event_t* event) {
                                       ? screen->_window.end() + MESSAGES_PER_PAGE
                                       : screen->_all_message_hashes.size();
         screen->_bg_fill_active.store(true);
+    } else if (user_driven && at_bottom && screen->_window.at_newest() &&
+               !screen->_window.messages().empty() &&
+               screen->_window.messages().back().history_index + 1 ==
+                   screen->_all_message_hashes.size() &&
+               screen->_mark_read_callback) {
+        // The arrival may have been rendered off-screen; the user must still
+        // scroll to the visible newest end before its unread state is cleared.
+        screen->_mark_read_callback(screen->_peer_hash);
     }
 }
 
