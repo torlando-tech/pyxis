@@ -2000,10 +2000,11 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     bool viewing_this_chat = (_navigation.current() == Route::CHAT && _current_peer_hash == message.source_hash());
     bool rendered_immediately = false;
     if (viewing_this_chat) {
-        // Only an immediately rendered row means the user is watching this
-        // conversation land, so it's read. Deferred rendering and duplicate
-        // arrivals leave the unread state intact. The index commit is deferred
-        // to UIManager::update() like the click-path badge clear.
+        // Only an arrival shown at the visible newest/bottom position means
+        // the user is watching this conversation land, so it's read. Off-screen,
+        // deferred, and duplicate arrivals leave the unread state intact. The
+        // index commit is deferred to UIManager::update() like the click-path
+        // badge clear.
         rendered_immediately = _chat_screen->add_message(message, false);
         if (rendered_immediately && _conversation_list_screen) {
             _conversation_list_screen->request_mark_read(message.source_hash());

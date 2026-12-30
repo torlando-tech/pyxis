@@ -103,8 +103,9 @@ public:
      * Add a new message to the chat
      * @param message LXMF message to add
      * @param outgoing true if message is outgoing
-     * @return true when a row was rendered immediately; false for a duplicate
-     *         arrival or when rendering was deferred while viewing older history
+     * @return true when a row was rendered immediately at the visible
+     *         newest/bottom position; false for a duplicate arrival, an
+     *         off-screen arrival, or deferred rendering while viewing history
      */
     bool add_message(const ::LXMF::LXMessage& message, bool outgoing);
 
@@ -184,7 +185,8 @@ public:
     void set_location_callback(LocationCallback callback);
 
     // Queue a mark-read after a user-driven reverse page reaches the newest
-    // window. UIManager owns the route/peer check and the existing queue.
+    // window and renders its newest message. UIManager owns the route/peer
+    // check and the existing queue.
     void set_mark_read_callback(MarkReadCallback callback);
 
     /**

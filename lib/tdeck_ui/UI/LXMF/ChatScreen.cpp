@@ -593,7 +593,10 @@ void ChatScreen::load_more_messages(size_t batch) {
             }
         }
         _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
-        if (_window.at_newest() && _mark_read_callback) {
+        // Invalid metadata can skip unread rows even when the range reaches
+        // the newest hash. Request read only after the complete page renders.
+        const bool rendered_newest = _window.isNewestPageRendered(hashes, items);
+        if (_window.at_newest() && rendered_newest && _mark_read_callback) {
             _mark_read_callback(_peer_hash);
         }
         if (items.empty() && _window.messages().empty()) {
@@ -865,6 +868,11 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         return false;
     }
 
+    // The range can be at the newest end while the user is still viewing an
+    // older viewport. Only a bottom-visible arrival is immediately read.
+    const bool visible_newest =
+        was_newest &&
+        (was_at_bottom || _keep_bottom_during_background_fill.load());
     if (was_newest) {
         lv_obj_t* row = create_message_bubble(item);
         lv_obj_t* evicted_row = nullptr;
@@ -874,8 +882,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     }
 
     lv_obj_update_layout(_message_list);
-    if (was_newest &&
-        (was_at_bottom || _keep_bottom_during_background_fill.load())) {
+    if (visible_newest) {
         scroll_to_bottom();
     } else {
         lv_obj_t* current_anchor = nullptr;
@@ -890,7 +897,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             lv_obj_scroll_to_y(_message_list, old_scroll_y, LV_ANIM_OFF);
         }
     }
-    return was_newest;
+    return visible_newest;
 }
 
 void ChatScreen::update_message_status(const Bytes& message_hash, bool delivered) {

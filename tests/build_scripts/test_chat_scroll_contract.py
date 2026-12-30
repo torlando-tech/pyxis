@@ -88,7 +88,13 @@ def test_deferred_arrival_requests_read_only_after_newest_page_commit():
     # this branch and cannot notify for a newly opened peer.
     reverse_commit = load[load.rindex("    if (reverse) {"):]
     callback = reverse_commit.index("_mark_read_callback(_peer_hash);")
-    assert "_window.at_newest()" in reverse_commit[:callback]
+    # Invalid metadata can advance the range to the newest hash without
+    # rendering that hash (or any row). Require the actual back row to match
+    # the requested newest hash before requesting the unread clear.
+    rendered = reverse_commit[:callback]
+    assert "_window.at_newest()" in rendered
+    assert "_window.isNewestPageRendered(hashes, items)" in rendered
+    assert "rendered_newest && _mark_read_callback" in reverse_commit
     assert reverse_commit.index("_window.set_range") < callback
     assert callback < reverse_commit.index("_loading_more = false")
 
@@ -154,8 +160,16 @@ def test_add_message_reports_only_actual_row_rendering():
 
     assert "bool add_message(const ::LXMF::LXMessage& message, bool outgoing);" in header
     assert "return false;" in add
-    assert "return was_newest;" in add
     assert "std::find(_all_message_hashes.begin()" in add
+    # A newest range does not imply a visible viewport. The return value used
+    # by UIManager must be true only when the arrival is shown at the bottom.
+    assert "const bool visible_newest =" in add
+    assert "was_newest &&" in add
+    assert "was_at_bottom" in add
+    assert "_keep_bottom_during_background_fill.load()" in add
+    assert "if (visible_newest)" in add
+    assert "return visible_newest;" in add
+    assert "return was_newest;" not in add
 
 
 def test_show_resolves_hidden_layout_before_presenting_newest_message():

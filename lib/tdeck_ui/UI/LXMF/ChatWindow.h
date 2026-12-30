@@ -186,6 +186,22 @@ public:
     size_t all_count() const { return _all_count; }
     bool at_newest() const { return _end == _all_count; }
 
+    // True only when every requested hash has a valid rendered item and the
+    // newest requested row is present in the bounded window.
+    bool isNewestPageRendered(const std::vector<Key>& requested,
+                              const std::vector<Item>& rendered_items) const {
+        if (requested.empty() || rendered_items.size() != requested.size() ||
+            _messages.empty()) {
+            return false;
+        }
+        for (size_t i = 0; i < requested.size(); ++i) {
+            if (rendered_items[i].message_hash != requested[i]) {
+                return false;
+            }
+        }
+        return _messages.back().message_hash == requested.back();
+    }
+
     Messages& messages() { return _messages; }
     const Messages& messages() const { return _messages; }
     Rows& rows() { return _rows; }

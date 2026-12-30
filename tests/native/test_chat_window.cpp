@@ -336,6 +336,40 @@ void storageRetentionBoundsLiveIndex() {
     }
 }
 
+void newestPageReadRequiresCompleteRender() {
+    beginTest();
+    const std::vector<std::size_t> requested{97, 98, 99};
+
+    Harness harness;
+    harness.window.clear();
+    harness.live_rows.clear();
+    harness.skipped.insert(98);
+    harness.window.reset(100, 97);
+    std::vector<Item> rendered;
+    for (std::size_t i = 97; i < 100; ++i) {
+        if (!harness.skipped.count(i)) {
+            harness.pushBack(harness.stored[i]);
+            rendered.push_back(harness.stored[i]);
+        }
+    }
+    harness.window.set_range(97, 100, 100);
+    CHECK(harness.window.at_newest());
+    CHECK(harness.window.messages().back().message_hash == 99);
+    CHECK(!harness.window.isNewestPageRendered(requested, rendered));
+
+    harness.skipped.clear();
+    harness.window.clear();
+    harness.live_rows.clear();
+    harness.window.reset(100, 97);
+    rendered.clear();
+    for (std::size_t i = 97; i < 100; ++i) {
+        harness.pushBack(harness.stored[i]);
+        rendered.push_back(harness.stored[i]);
+    }
+    harness.window.set_range(97, 100, 100);
+    CHECK(harness.window.isNewestPageRendered(requested, rendered));
+}
+
 void peerSwitchAndStatusLookup() {
     beginTest();
     Harness harness;
@@ -373,6 +407,7 @@ int main() {
     repeatedOlderPagesAndReturnToNewest();
     liveArrivalDuringPagingStaysBounded();
     skippedMetadataPreservesReadableHistory();
+    newestPageReadRequiresCompleteRender();
     storageRetentionBoundsLiveIndex();
     peerSwitchAndStatusLookup();
     std::cout << "chat window: " << tests_run << " tests passed, 0 failed\n";
