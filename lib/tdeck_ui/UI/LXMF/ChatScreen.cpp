@@ -670,7 +670,7 @@ void ChatScreen::load_more_messages(size_t batch) {
         // gap in the range used by later paging. Stop the obsolete cold-open
         // fill and rebase read tracking to the contiguous rows now owned.
         if (_resume_newest_forward_fill.load() && !items.empty() &&
-            _window.size() >= _window.capacity()) {
+            items.size() > _window.capacity() - _window.size()) {
             _loading_more = false;
             if (_window.at_newest() &&
                 _window.size() == _window.end() - _window.start()) {

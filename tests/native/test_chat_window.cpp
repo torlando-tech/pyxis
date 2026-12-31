@@ -277,7 +277,7 @@ struct Harness {
             rendered.push_back(stored[index]);
         }
         if (resume_newest_forward_fill && !rendered.empty() &&
-            window.size() >= window.capacity()) {
+            rendered.size() > window.capacity() - window.size()) {
             clearPending();
             if (window.at_newest() &&
                 window.size() == window.end() - window.start()) {
@@ -898,6 +898,30 @@ void coldOpenFillStopsBeforeEvictingWhenWindowFull() {
     harness.checkCounts();
 }
 
+void coldOpenFillStopsWhenBatchExceedsFreeCapacity() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    for (int i = 0; i < 46; ++i) {
+        CHECK(!harness.liveArrivalWithFill(0, false));
+    }
+    CHECK(harness.window.size() == 49);
+    CHECK(harness.window.at_newest());
+    harness.captureForwardBatch(2);
+    CHECK(harness.commitPendingForwardBatch());
+    CHECK(!harness.fill_active);
+    CHECK(harness.window.at_newest());
+    CHECK(harness.window.size() == 49);
+    CHECK(harness.window.start() == 97);
+    for (std::size_t i = 0; i < harness.window.messages().size(); ++i) {
+        CHECK(harness.window.messages()[i].history_index ==
+              harness.window.start() + i);
+    }
+    CHECK(harness.window.isNewestPageRendered());
+    CHECK(harness.deferred_read_callbacks == 0);
+    harness.checkCounts();
+}
+
 void visibleIncompleteArrivalAcknowledgesAfterFill() {
     beginTest();
     Harness harness;
@@ -1065,6 +1089,7 @@ int main() {
     coldOpenRetentionAdjustsRetryTarget();
     committedInvalidMetadataKeepsNewestPageUnread();
     coldOpenFillStopsBeforeEvictingWhenWindowFull();
+    coldOpenFillStopsWhenBatchExceedsFreeCapacity();
     visibleIncompleteArrivalAcknowledgesAfterFill();
     deferredReadRequiresVisibleViewportAndRoute();
     staleTickCannotStopReplacementReversePage();
