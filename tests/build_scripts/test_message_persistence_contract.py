@@ -122,7 +122,7 @@ def test_incoming_message_marks_read_only_for_complete_visible_newest_page():
     # complete newest-page query is a separate read-acknowledgement gate.
     assert "rendered_immediately = _chat_screen->add_message(message, false);" in body
     assert "if (rendered_immediately && _chat_screen->newestPageRendered() &&" in body
-    assert "_conversation_list_screen->request_mark_read(message.source_hash());" in body
+    assert "ReadAcknowledgement{message.source_hash(), message.hash()}" in body
     assert "(!viewing_this_chat || !rendered_immediately)" in body
 
 

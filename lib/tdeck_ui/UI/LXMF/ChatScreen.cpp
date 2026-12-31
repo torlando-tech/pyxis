@@ -433,7 +433,8 @@ void ChatScreen::stop_forward_fill() {
     }
     lv_obj_update_layout(_message_list);
     if (lv_obj_get_scroll_bottom(_message_list) <= 5 && _mark_read_callback) {
-        _mark_read_callback(_peer_hash);
+        _mark_read_callback(
+            ReadAcknowledgement{_peer_hash, _window.messages().back().message_hash});
     }
 }
 
@@ -747,7 +748,9 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         screen->_window.messages().back().history_index + 1 ==
             screen->_all_message_hashes.size() &&
         screen->_mark_read_callback) {
-        screen->_mark_read_callback(screen->_peer_hash);
+        screen->_mark_read_callback(
+            ReadAcknowledgement{screen->_peer_hash,
+                                screen->_window.messages().back().message_hash});
     }
 
     if (decision.load_older) {

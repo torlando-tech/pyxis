@@ -677,6 +677,41 @@ void newestPageReadRequiresCompleteRender() {
     CHECK(harness.window.isNewestPageRendered());
 }
 
+void newestPageReloadFailureClearsRenderedBit() {
+    beginTest();
+    Harness harness;
+    harness.window.reset(100, 0);
+    harness.window.set_range(90, 90, 100);
+    harness.window.beginNewestPage(90, 100);
+    harness.commitReverseBatch(90, 100);
+    CHECK(harness.window.isNewestPageRendered());
+
+    // Reload the same requested range after a successful render. A missing
+    // intermediate metadata row must clear its earlier successful bit.
+    std::vector<size_t> hashes;
+    std::vector<size_t> indices;
+    std::vector<Item> rendered;
+    for (std::size_t i = 90; i < 100; ++i) {
+        hashes.push_back(harness.stored[i].message_hash);
+        indices.push_back(i);
+        if (i != 95) {
+            rendered.push_back(harness.stored[i]);
+        }
+    }
+    harness.window.recordRenderedBatch(hashes, indices, rendered);
+    CHECK(!harness.window.isNewestPageRendered());
+
+    // A later successful reload can restore the page without resetting the
+    // requested range or forgetting the other batches.
+    rendered.clear();
+    for (std::size_t i = 90; i < 100; ++i) {
+        rendered.push_back(harness.stored[i]);
+    }
+    harness.window.recordRenderedBatch(hashes, indices, rendered);
+    CHECK(harness.window.isNewestPageRendered());
+    harness.checkCounts();
+}
+
 void newestPageTrackingAcrossReversePages() {
     beginTest();
     for (int invalid = 0; invalid < 2; ++invalid) {
@@ -1081,6 +1116,7 @@ int main() {
     liveArrivalDuringPagingStaysBounded();
     skippedMetadataPreservesReadableHistory();
     newestPageReadRequiresCompleteRender();
+    newestPageReloadFailureClearsRenderedBit();
     newestPageTrackingAcrossReversePages();
     newestPageTrackingHandlesRetention();
     newestPageTrackingSurvivesEmptyRecovery();

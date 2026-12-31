@@ -14,6 +14,7 @@
 #include "LXMF/LXMessage.h"
 #include "LXMF/MessageStore.h"
 #include "ChatWindow.h"
+#include "ReadAcknowledgement.h"
 
 namespace UI {
 namespace LXMF {
@@ -64,7 +65,7 @@ public:
     using SendMessageCallback = std::function<bool(const String& content)>;
     using CallCallback = std::function<void()>;
     using LocationCallback = std::function<void()>;
-    using MarkReadCallback = std::function<void(const RNS::Bytes&)>;
+    using MarkReadCallback = std::function<void(const ReadAcknowledgement&)>;
 
     /**
      * Create chat screen

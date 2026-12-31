@@ -276,10 +276,10 @@ public:
         }
     }
 
-    // Record one committed metadata batch. Valid items clear the rendered bit;
-    // requested hashes without a valid item remain false, even if a later
-    // batch succeeds. This is deliberately batch-based rather than a check of
-    // only the rows currently left in the bounded window.
+    // Record one committed metadata batch. A requested hash is marked rendered
+    // only when this batch contains its valid item; a failed reload clears an
+    // earlier success. Other batches retain their bits. This is deliberately
+    // batch-based rather than a check of only rows left in the bounded window.
     void recordRenderedBatch(const std::vector<Key>& requested_hashes,
                              const std::vector<size_t>& requested_indices,
                              const std::vector<Item>& rendered_items) {
@@ -311,9 +311,7 @@ public:
                     break;
                 }
             }
-            if (rendered) {
-                _newest_page_rendered[index] = true;
-            }
+            _newest_page_rendered[index] = rendered;
         }
     }
 

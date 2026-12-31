@@ -80,7 +80,7 @@ def test_reverse_page_commit_never_requests_read():
     # A live arrival still returns false without requesting read while an
     # older window is rendered. The existing immediate-arrival path in
     # UIManager remains responsible for that case.
-    assert "using MarkReadCallback = std::function<void(const RNS::Bytes&)>;" in header
+    assert "using MarkReadCallback = std::function<void(const ReadAcknowledgement&)>;" in header
     assert "void set_mark_read_callback(MarkReadCallback callback);" in header
     assert "_mark_read_callback" not in add
 
@@ -96,8 +96,8 @@ def test_reverse_page_commit_never_requests_read():
     setup_end = ui_source.index("    _chat_screen->set_send_message_callback(", setup_start)
     callback_setup = ui_source[setup_start:setup_end]
     assert "if (_navigation.current() == Route::CHAT &&" in callback_setup
-    assert "_current_peer_hash == peer_hash" in callback_setup
-    assert "_conversation_list_screen->request_mark_read(peer_hash);" in callback_setup
+    assert "_current_peer_hash == request.peer_hash" in callback_setup
+    assert "_conversation_list_screen->request_mark_read(request);" in callback_setup
 
 
 def test_user_newer_page_preserves_viewport_anchor():
@@ -123,7 +123,7 @@ def test_user_scroll_to_current_newest_bottom_queues_mark_read():
     decision = on_scroll.index("const auto decision = Pyxis::Chat::makeChatScrollDecision(")
     assert "user_driven, at_top, at_bottom," in on_scroll[decision:]
     assert "screen->_window.isNewestPageRendered())" in on_scroll[decision:]
-    callback = on_scroll.index("screen->_mark_read_callback(screen->_peer_hash);", decision)
+    callback = on_scroll.index("ReadAcknowledgement{screen->_peer_hash,", decision)
     # The range can reach the newest hash even when metadata was skipped. The
     # helper must prove that every page row is present, including earlier
     # batches, and the actual last row must be the newest row.
@@ -208,7 +208,7 @@ def test_cold_open_arrival_retries_and_rejects_stale_ticks():
     assert "_deferred_newest_read.store(" in add
     assert "stop_forward_fill();" in tick
     assert "lv_obj_get_scroll_bottom(_message_list) <= 5" in source
-    assert "_mark_read_callback(_peer_hash);" in source
+    assert "ReadAcknowledgement{_peer_hash, _window.messages().back().message_hash}" in source
     assert "generation = _fill_generation;" in tick
     assert tick.count("_fill_generation != generation") == 2
     assert "reverse != _bg_fill_reverse.load()" in tick

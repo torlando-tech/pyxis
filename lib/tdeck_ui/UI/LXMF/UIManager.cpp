@@ -558,10 +558,10 @@ bool UIManager::init() {
     );
 
     _chat_screen->set_mark_read_callback(
-        [this](const Bytes& peer_hash) {
+        [this](const ReadAcknowledgement& request) {
             if (_navigation.current() == Route::CHAT &&
-                _current_peer_hash == peer_hash && _conversation_list_screen) {
-                _conversation_list_screen->request_mark_read(peer_hash);
+                _current_peer_hash == request.peer_hash && _conversation_list_screen) {
+                _conversation_list_screen->request_mark_read(request);
             }
         }
     );
@@ -810,7 +810,7 @@ void UIManager::update() {
         // that final index write also carries the warmed previews.
         _conversation_list_screen->flush_pending_index_commit();
         // Commit queued mark-read index writes the same way — the LVGL
-        // click handler only recorded the peer hash.
+        // callback recorded the peer and rendered message boundary.
         _conversation_list_screen->flush_pending_mark_reads();
     }
 
@@ -2008,7 +2008,8 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         rendered_immediately = _chat_screen->add_message(message, false);
         if (rendered_immediately && _chat_screen->newestPageRendered() &&
             _conversation_list_screen) {
-            _conversation_list_screen->request_mark_read(message.source_hash());
+            _conversation_list_screen->request_mark_read(
+                ReadAcknowledgement{message.source_hash(), message.hash()});
         }
     }
 

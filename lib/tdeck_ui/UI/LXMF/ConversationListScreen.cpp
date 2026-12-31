@@ -592,33 +592,39 @@ void ConversationListScreen::create_conversation_item(const ConversationItem& it
     _badge_pool.push_back(badge);
 }
 
-void ConversationListScreen::request_mark_read(const Bytes& peer_hash) {
+void ConversationListScreen::request_mark_read(
+    const ReadAcknowledgement& acknowledgement) {
     // Defers the actual store mutation. mark_conversation_read() commits
     // the index to LittleFS, so it runs from UIManager::update() BEFORE
     // the LVGL lock (same pattern as flush_pending_name_writes) — not
     // from this LVGL event callback. The queue itself is shared with the
     // main-loop drain, so take _queue_mutex (brief, no I/O inside). Fail
-    // closed (no enqueue) if the mutex is unavailable.
-    if (!_queue_mutex) {
+    // closed (no enqueue) if the mutex is unavailable or no row was rendered.
+    if (!_queue_mutex || acknowledgement.message_hash.size() == 0) {
         return;
     }
     {
         QueueGuard guard(_queue_mutex);
-        for (const auto& h : _pending_mark_reads) {
-            if (h == peer_hash) return;
+        for (auto& pending : _pending_mark_reads) {
+            if (pending.peer_hash == acknowledgement.peer_hash) {
+                // The latest visible boundary supersedes an older queued one;
+                // otherwise an arrival between requests could suppress it.
+                pending = acknowledgement;
+                return;
+            }
         }
-        _pending_mark_reads.push_back(peer_hash);
+        _pending_mark_reads.push_back(acknowledgement);
     }
 }
 
 void ConversationListScreen::flush_pending_mark_reads() {
     // Called from UIManager::update() BEFORE it takes the LVGL lock.
     // mark_conversation_read() hits microStore/LittleFS; the LVGL event
-    // that requested the mark-read only set the flag. Swap the queue
+    // that requested the mark-read only queued a boundary. Swap the queue
     // under _queue_mutex, then do the I/O outside it (a new request
     // arriving during the I/O waits its one drain tick). Fail closed
     // (no draining) if the mutex is unavailable.
-    std::vector<Bytes> batch;
+    std::vector<ReadAcknowledgement> batch;
     {
         if (!_queue_mutex) {
             return;
@@ -632,8 +638,15 @@ void ConversationListScreen::flush_pending_mark_reads() {
     if (!_message_store) {
         return;
     }
-    for (const auto& h : batch) {
-        _message_store->mark_conversation_read(h);
+    for (const auto& request : batch) {
+        const Bytes current_tail =
+            _message_store->get_last_message_hash(request.peer_hash);
+        if (!read_acknowledgement_is_current(current_tail, request)) {
+            // A newer arrival (or tail change) makes this acknowledgement
+            // stale. Do not clear the newer message's unread state.
+            continue;
+        }
+        _message_store->mark_conversation_read(request.peer_hash);
     }
 }
 
@@ -1034,7 +1047,12 @@ void ConversationListScreen::on_conversation_clicked(lv_event_t* event) {
         // UIManager::update() (mark_conversation_read() writes the
         // LittleFS index and must not run under the LVGL lock).
         screen->clear_unread_badge(target);
-        screen->request_mark_read(*peer_hash);
+        ReadAcknowledgement request{*peer_hash, Bytes()};
+        if (screen->_message_store) {
+            request.message_hash =
+                screen->_message_store->get_last_message_hash(*peer_hash);
+        }
+        screen->request_mark_read(request);
         screen->_conversation_selected_callback(*peer_hash);
     }
 }
