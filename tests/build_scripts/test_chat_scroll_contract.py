@@ -201,7 +201,12 @@ def test_cold_open_arrival_retries_and_rejects_stale_ticks():
     load = function_body(source, "void ChatScreen::load_more_messages(", "void ChatScreen::scroll_to_bottom()")
 
     assert "std::atomic<bool> _resume_newest_forward_fill" in header
+    assert "std::atomic<bool> _deferred_newest_read" in header
     assert "_resume_newest_forward_fill.load()" in load
+    assert "_deferred_newest_read.store(" in add
+    assert "stop_forward_fill();" in tick
+    assert "lv_obj_get_scroll_bottom(_message_list) <= 5" in source
+    assert "_mark_read_callback(_peer_hash);" in source
     assert "generation = _fill_generation;" in tick
     assert tick.count("_fill_generation != generation") == 2
     assert "reverse != _bg_fill_reverse.load()" in tick

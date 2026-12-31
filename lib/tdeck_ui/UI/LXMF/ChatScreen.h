@@ -187,8 +187,9 @@ public:
     void set_call_callback(CallCallback callback);
     void set_location_callback(LocationCallback callback);
 
-    // Queue a mark-read after a user-driven scroll shows a complete newest
-    // page. UIManager owns the route/peer check and the existing queue.
+    // Queue a mark-read after a user-driven scroll or a verified deferred
+    // cold-open completion shows a complete newest page. UIManager owns the
+    // route/peer check and the existing queue.
     void set_mark_read_callback(MarkReadCallback callback);
 
     /**
@@ -304,6 +305,10 @@ private:
     std::atomic<bool> _keep_bottom_during_background_fill{false};
     // Owns only the cold-open forward fill. This is not a visibility signal.
     std::atomic<bool> _resume_newest_forward_fill{false};
+    // A bottom-visible arrival may be acknowledged after its forward fill
+    // completes. The tick rechecks the actual viewport before using the
+    // UIManager callback's route/peer guard.
+    std::atomic<bool> _deferred_newest_read{false};
 
     // Long-press full-message view, deferred to the main loop. The LVGL
     // event handler only records the hash; tick_pending_full_message()
@@ -315,6 +320,7 @@ private:
 
     // Load more messages (infinite scroll + background fill)
     void load_more_messages(size_t batch = MESSAGES_PER_PAGE);
+    void stop_forward_fill();
     void scroll_to_bottom();
     static void on_scroll(lv_event_t* event);
 

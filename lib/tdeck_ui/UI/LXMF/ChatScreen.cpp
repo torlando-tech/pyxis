@@ -212,6 +212,7 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
         _bg_fill_target = _window.start();  // fill is a no-op now
     }
     _resume_newest_forward_fill.store(false);
+    _deferred_newest_read.store(false);
     _bg_fill_reverse.store(false);
 
     // LVGL-task side of a conversation open: navigation + list reset only.
@@ -386,6 +387,7 @@ void ChatScreen::prepare_conversation() {
         _bg_fill_reverse.store(false);
         _keep_bottom_during_background_fill.store(initial_fill_active);
         _resume_newest_forward_fill.store(initial_fill_active);
+        _deferred_newest_read.store(false);
         _bg_fill_active.store(initial_fill_active);
         // The commit rebuilt the list; any in-flight fill batch is stale.
         _fill_generation++;
@@ -416,6 +418,23 @@ void ChatScreen::refresh() {
     _bg_fill_reverse.store(false);
     _keep_bottom_during_background_fill.store(false);
     _resume_newest_forward_fill.store(false);
+    _deferred_newest_read.store(false);
+}
+
+void ChatScreen::stop_forward_fill() {
+    // Called with LVGL_LOCK held. UIManager's callback rechecks route and peer
+    // before queueing the request; the viewport is checked after final layout.
+    const bool deferred_read = _deferred_newest_read.exchange(false);
+    _bg_fill_active.store(false);
+    _keep_bottom_during_background_fill.store(false);
+    _resume_newest_forward_fill.store(false);
+    if (!deferred_read || !_window.isNewestPageRendered()) {
+        return;
+    }
+    lv_obj_update_layout(_message_list);
+    if (lv_obj_get_scroll_bottom(_message_list) <= 5 && _mark_read_callback) {
+        _mark_read_callback(_peer_hash);
+    }
 }
 
 // Stream a page in either direction, called from UIManager::update() on the
@@ -445,9 +464,14 @@ void ChatScreen::tick_background_fill() {
         fill_target = _bg_fill_target;
         if ((!reverse && window_start <= fill_target) ||
             (reverse && window_end >= fill_target)) {
-            _bg_fill_active.store(false);
-            _keep_bottom_during_background_fill.store(false);
-            _resume_newest_forward_fill.store(false);
+            if (!reverse) {
+                stop_forward_fill();
+            } else {
+                _bg_fill_active.store(false);
+                _keep_bottom_during_background_fill.store(false);
+                _resume_newest_forward_fill.store(false);
+                _deferred_newest_read.store(false);
+            }
             return;
         }
     }
@@ -468,9 +492,7 @@ void ChatScreen::tick_background_fill() {
                 scroll_to_bottom();
             }
             if (window_start <= fill_target) {
-                _bg_fill_active.store(false);
-                _keep_bottom_during_background_fill.store(false);
-                _resume_newest_forward_fill.store(false);
+                stop_forward_fill();
             }
         }
         return;
@@ -496,6 +518,7 @@ void ChatScreen::tick_background_fill() {
             _bg_fill_active.store(false);
             _keep_bottom_during_background_fill.store(false);
             _resume_newest_forward_fill.store(false);
+            _deferred_newest_read.store(false);
         }
     }
 }
@@ -637,6 +660,7 @@ void ChatScreen::load_more_messages(size_t batch) {
                 _bg_fill_target = recovery_end;
                 _window.beginNewestPage(_window.end(), recovery_end);
                 _resume_newest_forward_fill.store(false);
+                _deferred_newest_read.store(false);
                 _bg_fill_active.store(true);
             }
         }
@@ -718,6 +742,7 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         // Target and direction are visible before active is observed.
         screen->_keep_bottom_during_background_fill.store(false);
         screen->_resume_newest_forward_fill.store(false);
+        screen->_deferred_newest_read.store(false);
         screen->_bg_fill_reverse.store(false);
         screen->_bg_fill_target = (screen->_window.start() > MESSAGES_PER_PAGE)
                                       ? screen->_window.start() - MESSAGES_PER_PAGE
@@ -729,6 +754,7 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         // Keep the current row anchored; only cold-open background fill pins.
         screen->_keep_bottom_during_background_fill.store(false);
         screen->_resume_newest_forward_fill.store(false);
+        screen->_deferred_newest_read.store(false);
         screen->_bg_fill_reverse.store(true);
         const size_t page_start = screen->_window.end();
         const size_t remaining = screen->_all_message_hashes.size() - page_start;
@@ -845,6 +871,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         return false;
     }
 
+    _deferred_newest_read.store(false);
     Pyxis::Chat::ChatPreview preview;
     Pyxis::Chat::makeChatPreview(message.content().data(), message.content().size(), preview);
     item.content = String(preview.data, preview.size);
@@ -924,7 +951,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     if (was_newest) {
         // Extend an active request, or arm a fresh last page if retention
         // disarmed it. The new row is rendered below even when it is off-screen;
-        // a later user-driven bottom scroll is still required for read state.
+        // read state is rechecked after any deferred fill completion.
         const size_t page_start = _all_message_hashes.size() > MESSAGES_PER_PAGE
                                       ? _all_message_hashes.size() - MESSAGES_PER_PAGE
                                       : 0;
@@ -949,6 +976,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         // Do not pin the viewport or synthesize a scroll event here.
         _keep_bottom_during_background_fill.store(false);
         _resume_newest_forward_fill.store(false);
+        _deferred_newest_read.store(false);
         _bg_fill_reverse.store(true);
         _bg_fill_target = recovery_end;
         _window.beginNewestPage(_window.end(), recovery_end);
@@ -991,6 +1019,11 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             lv_obj_scroll_to_y(_message_list, old_scroll_y, LV_ANIM_OFF);
         }
     }
+    const bool cold_open_retry =
+        _bg_fill_active.load() && !_bg_fill_reverse.load() &&
+        _resume_newest_forward_fill.load();
+    _deferred_newest_read.store(
+        visible_newest && !_window.isNewestPageRendered() && cold_open_retry);
     return visible_newest;
 }
 

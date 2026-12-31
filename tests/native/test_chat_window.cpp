@@ -58,6 +58,10 @@ struct Harness {
     std::vector<std::size_t> pending_indices;
     std::size_t bottom_scrolls = 0;
     bool last_read = false;
+    bool deferred_newest_read = false;
+    bool viewport_at_bottom = false;
+    bool route_visible = true;
+    std::size_t deferred_read_callbacks = 0;
 
     void pushBack(const Item& item) {
         if (skipped.count(item.history_index)) {
@@ -231,6 +235,10 @@ struct Harness {
         generation = 0;
         bottom_scrolls = 0;
         last_read = false;
+        deferred_newest_read = false;
+        viewport_at_bottom = false;
+        route_visible = true;
+        deferred_read_callbacks = 0;
     }
 
     void captureForwardBatch(std::size_t batch) {
@@ -276,6 +284,18 @@ struct Harness {
         return true;
     }
 
+    void stopForwardFill() {
+        const bool deferred = deferred_newest_read;
+        deferred_newest_read = false;
+        fill_active = false;
+        keep_bottom = false;
+        resume_newest_forward_fill = false;
+        if (deferred && route_visible && viewport_at_bottom &&
+            window.isNewestPageRendered()) {
+            ++deferred_read_callbacks;
+        }
+    }
+
     void finishForwardTick(std::size_t tick_generation, bool tick_reverse) {
         if (generation != tick_generation || tick_reverse != fill_reverse ||
             !fill_active) {
@@ -285,9 +305,7 @@ struct Harness {
             ++bottom_scrolls;
         }
         if (window.start() <= fill_target) {
-            fill_active = false;
-            keep_bottom = false;
-            resume_newest_forward_fill = false;
+            stopForwardFill();
         }
     }
 
@@ -298,9 +316,7 @@ struct Harness {
         const std::size_t tick_generation = generation;
         const bool tick_reverse = fill_reverse;
         if (window.start() <= fill_target) {
-            fill_active = false;
-            keep_bottom = false;
-            resume_newest_forward_fill = false;
+            stopForwardFill();
             return;
         }
         if (!loading_more) {
@@ -320,6 +336,8 @@ struct Harness {
 
     bool liveArrivalWithFill(std::size_t retention, bool was_at_bottom = false) {
         last_read = false;
+        deferred_newest_read = false;
+        viewport_at_bottom = was_at_bottom;
         Item item{next_hash, next_hash, false};
         ++next_hash;
         stored.push_back(item);
@@ -415,6 +433,10 @@ struct Harness {
         if (was_newest) {
             pushBack(item);
         }
+        const bool cold_open_retry =
+            fill_active && !fill_reverse && resume_newest_forward_fill;
+        deferred_newest_read =
+            visible_newest && !window.isNewestPageRendered() && cold_open_retry;
         last_read = visible_newest && window.isNewestPageRendered();
         return last_read;
     }
@@ -422,6 +444,7 @@ struct Harness {
     void userReversePage() {
         CHECK(window.end() < window.all_count());
         resume_newest_forward_fill = false;
+        deferred_newest_read = false;
         keep_bottom = false;
         fill_reverse = true;
         const std::size_t page_start = window.end();
@@ -858,6 +881,50 @@ void coldOpenFillPreservesNewestWhenWindowFull() {
     harness.checkCounts();
 }
 
+void visibleIncompleteArrivalAcknowledgesAfterFill() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    harness.captureForwardBatch(2);
+    CHECK(!harness.liveArrivalWithFill(0, true));
+    CHECK(harness.deferred_newest_read);
+    CHECK(harness.deferred_read_callbacks == 0);
+    CHECK(!harness.commitPendingForwardBatch());
+    CHECK(!harness.loading_more);
+    harness.drainForwardFill();
+    CHECK(harness.window.isNewestPageRendered());
+    CHECK(harness.deferred_read_callbacks == 1);
+    CHECK(!harness.deferred_newest_read);
+    harness.checkCounts();
+}
+
+void deferredReadRequiresVisibleViewportAndRoute() {
+    beginTest();
+    for (int mode = 0; mode < 3; ++mode) {
+        Harness harness;
+        harness.beginColdOpenFill();
+        harness.captureForwardBatch(2);
+        const bool visible = mode != 0;
+        CHECK(!harness.liveArrivalWithFill(0, visible));
+        if (mode == 0) {
+            CHECK(!harness.deferred_newest_read);
+        } else {
+            CHECK(harness.deferred_newest_read);
+        }
+        if (mode == 1) {
+            harness.viewport_at_bottom = false;
+        } else if (mode == 2) {
+            harness.route_visible = false;
+        }
+        CHECK(!harness.commitPendingForwardBatch());
+        CHECK(!harness.loading_more);
+        harness.drainForwardFill();
+        CHECK(harness.window.isNewestPageRendered());
+        CHECK(harness.deferred_read_callbacks == 0);
+        harness.checkCounts();
+    }
+}
+
 void staleTickCannotStopReplacementReversePage() {
     beginTest();
     Harness harness;
@@ -981,6 +1048,8 @@ int main() {
     coldOpenRetentionAdjustsRetryTarget();
     committedInvalidMetadataKeepsNewestPageUnread();
     coldOpenFillPreservesNewestWhenWindowFull();
+    visibleIncompleteArrivalAcknowledgesAfterFill();
+    deferredReadRequiresVisibleViewportAndRoute();
     staleTickCannotStopReplacementReversePage();
     scrollDecisionRequiresUserVisibleNewestPage();
     scrollDecisionHandlesSimultaneousEdges();
