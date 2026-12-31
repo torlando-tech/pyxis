@@ -198,16 +198,26 @@ int main() {
     }
     normal_throw_client._frame_buffer = normal_throw_wire;
 
-    RNS::InterfaceImpl::incoming_callback = [](RNS::InterfaceImpl&, const RNS::Bytes&) {
-        throw std::runtime_error("normal incoming callback failure");
+    int normal_throw_calls = 0;
+    RNS::InterfaceImpl::incoming_callback = [&normal_throw_calls](RNS::InterfaceImpl&, const RNS::Bytes&) {
+        ++normal_throw_calls;
+        if (normal_throw_calls == 1) {
+            throw std::runtime_error("original callback failure");
+        }
+        throw std::runtime_error("secondary callback failure");
     };
     bool normal_throw_observed = false;
+    std::string normal_throw_exception;
     try {
         normal_throw_client.loop();
-    } catch (const std::runtime_error&) {
+    } catch (const std::exception& e) {
         normal_throw_observed = true;
+        normal_throw_exception = e.what();
     }
     expect(normal_throw_observed, "normal throwing callback reaches the caller");
+    expect(normal_throw_exception == "original callback failure",
+           "disconnect draining preserves the original callback exception");
+    expect(normal_throw_calls == 2, "disconnect draining attempts the secondary callback");
     expect(!normal_throw_client._draining_frames &&
                !normal_throw_client._frame_callback_active &&
                !normal_throw_client._disconnect_pending,
@@ -260,5 +270,5 @@ int main() {
 
     RNS::InterfaceImpl::incoming_callback = nullptr;
     std::printf("%d passed, %d failed\n", passed, failed);
-    return failed == 0 && passed == 17 ? 0 : 1;
+    return failed == 0 && passed == 19 ? 0 : 1;
 }

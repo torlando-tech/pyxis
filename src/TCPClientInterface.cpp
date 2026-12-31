@@ -4,6 +4,7 @@
 #include <microReticulum/Transport.h>
 #include <microReticulum/Log.h>
 
+#include <exception>
 #include <memory>
 
 #ifdef ARDUINO
@@ -919,14 +920,21 @@ void TCPClientInterface::extract_and_process_frames() {
             ScopedBoolReset frame_callback_active(_frame_callback_active);
             InterfaceImpl::handle_incoming(unescaped);
         } catch (...) {
+            auto original = std::current_exception();
             // The callback guard has restored the flag. If this was a normal
             // frame pass, initiate cleanup now; a disconnect drain will clean
             // up in handle_disconnect()'s exceptional exit instead.
             if (!_draining_frames) {
                 _disconnect_pending = false;
-                handle_disconnect();
+                try {
+                    handle_disconnect();
+                } catch (...) {
+                    // Draining another frame can throw a secondary callback
+                    // exception. Cleanup has already run; preserve the
+                    // exception that initiated the disconnect.
+                }
             }
-            throw;
+            std::rethrow_exception(original);
         }
         if (_disconnect_pending) {
             _disconnect_pending = false;
