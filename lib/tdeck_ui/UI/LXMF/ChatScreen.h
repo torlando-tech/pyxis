@@ -109,6 +109,9 @@ public:
      */
     bool add_message(const ::LXMF::LXMessage& message, bool outgoing);
 
+    // True when every requested row in the current newest page has rendered.
+    bool newestPageRendered() const { return _window.isNewestPageRendered(); }
+
     /**
      * Clear the composer text input and refocus it. Called from the main
      * loop once an outgoing send has been persisted and admitted (the LVGL
@@ -299,6 +302,8 @@ private:
     // the viewport pinned to the newest message during only that initial fill;
     // user-triggered pagination at the top must preserve the user's position.
     std::atomic<bool> _keep_bottom_during_background_fill{false};
+    // Owns only the cold-open forward fill. This is not a visibility signal.
+    std::atomic<bool> _resume_newest_forward_fill{false};
 
     // Long-press full-message view, deferred to the main loop. The LVGL
     // event handler only records the hash; tick_pending_full_message()

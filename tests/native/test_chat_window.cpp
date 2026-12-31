@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -41,6 +42,22 @@ struct Harness {
     std::set<std::size_t> skipped;
     std::set<std::size_t> evicted_hashes;
     std::size_t next_hash = 100;
+
+    // ChatScreen fill state mirrored by the behavioral scenarios below.
+    bool fill_active = false;
+    bool fill_reverse = false;
+    bool keep_bottom = false;
+    bool resume_newest_forward_fill = false;
+    bool loading_more = false;
+    std::size_t fill_target = 0;
+    std::size_t generation = 0;
+    std::size_t pending_generation = 0;
+    std::size_t pending_new_start = 0;
+    bool pending_reverse = false;
+    std::vector<std::size_t> pending_hashes;
+    std::vector<std::size_t> pending_indices;
+    std::size_t bottom_scrolls = 0;
+    bool last_read = false;
 
     void pushBack(const Item& item) {
         if (skipped.count(item.history_index)) {
@@ -178,6 +195,240 @@ struct Harness {
             pushBack(item);
         }
         return was_newest;
+    }
+
+    void clearPending() {
+        loading_more = false;
+        pending_hashes.clear();
+        pending_indices.clear();
+    }
+
+    void beginColdOpenFill() {
+        live_rows.clear();
+        skipped.clear();
+        evicted_hashes.clear();
+        const std::size_t initial = stored.size() < 3 ? stored.size() : 3;
+        window.reset(stored.size(), initial);
+        for (std::size_t i = window.start(); i < window.end(); ++i) {
+            pushBack(stored[i]);
+        }
+        fill_target = stored.size() > 10 ? stored.size() - 10 : 0;
+        window.beginNewestPage(fill_target, window.all_count());
+        std::vector<std::size_t> hashes;
+        std::vector<std::size_t> indices;
+        std::vector<Item> rendered;
+        for (std::size_t i = window.start(); i < window.end(); ++i) {
+            hashes.push_back(stored[i].message_hash);
+            indices.push_back(i);
+            rendered.push_back(stored[i]);
+        }
+        window.recordRenderedBatch(hashes, indices, rendered);
+        fill_reverse = false;
+        fill_active = window.start() > fill_target;
+        keep_bottom = fill_active;
+        resume_newest_forward_fill = fill_active;
+        clearPending();
+        generation = 0;
+        bottom_scrolls = 0;
+        last_read = false;
+    }
+
+    void captureForwardBatch(std::size_t batch) {
+        if (loading_more || window.start() == 0) {
+            return;
+        }
+        const std::size_t old_start = window.start();
+        const std::size_t count = batch < old_start ? batch : old_start;
+        pending_new_start = old_start - count;
+        pending_generation = generation;
+        pending_reverse = fill_reverse;
+        pending_hashes.clear();
+        pending_indices.clear();
+        for (std::size_t n = 0; n < count; ++n) {
+            const std::size_t index = old_start - 1 - n;
+            pending_hashes.push_back(stored[index].message_hash);
+            pending_indices.push_back(index);
+        }
+        loading_more = true;
+    }
+
+    bool commitPendingForwardBatch() {
+        if (!loading_more) {
+            return false;
+        }
+        if (pending_generation != generation || pending_reverse != fill_reverse) {
+            clearPending();
+            return false;
+        }
+        std::vector<Item> rendered;
+        for (std::size_t n = 0; n < pending_indices.size(); ++n) {
+            const std::size_t index = pending_indices[n];
+            if (skipped.count(index)) {
+                continue;
+            }
+            const Item& item = stored[index];
+            pushFront(item);
+            rendered.push_back(item);
+        }
+        window.recordRenderedBatch(pending_hashes, pending_indices, rendered);
+        window.set_range(pending_new_start, window.end(), window.all_count());
+        clearPending();
+        return true;
+    }
+
+    void finishForwardTick(std::size_t tick_generation, bool tick_reverse) {
+        if (generation != tick_generation || tick_reverse != fill_reverse ||
+            !fill_active) {
+            return;
+        }
+        if (keep_bottom) {
+            ++bottom_scrolls;
+        }
+        if (window.start() <= fill_target) {
+            fill_active = false;
+            keep_bottom = false;
+            resume_newest_forward_fill = false;
+        }
+    }
+
+    void tickForwardFill() {
+        if (!fill_active || fill_reverse) {
+            return;
+        }
+        const std::size_t tick_generation = generation;
+        const bool tick_reverse = fill_reverse;
+        if (window.start() <= fill_target) {
+            fill_active = false;
+            keep_bottom = false;
+            resume_newest_forward_fill = false;
+            return;
+        }
+        if (!loading_more) {
+            const std::size_t remaining = window.start() - fill_target;
+            captureForwardBatch(remaining < 2 ? remaining : 2);
+            commitPendingForwardBatch();
+        }
+        finishForwardTick(tick_generation, tick_reverse);
+    }
+
+    void drainForwardFill() {
+        for (std::size_t guard = 0; fill_active && guard < 100; ++guard) {
+            tickForwardFill();
+        }
+        CHECK(!fill_active);
+    }
+
+    bool liveArrivalWithFill(std::size_t retention, bool was_at_bottom = false) {
+        last_read = false;
+        Item item{next_hash, next_hash, false};
+        ++next_hash;
+        stored.push_back(item);
+        retained.push_back(item);
+
+        bool keep_empty_recovery = false;
+        bool resume_forward_fill = false;
+        if (fill_active || loading_more) {
+            keep_empty_recovery =
+                window.messages().empty() && fill_active && fill_reverse &&
+                !window.at_newest();
+            resume_forward_fill =
+                resume_newest_forward_fill && !fill_reverse &&
+                window.newestPageTracking() && window.at_newest();
+            ++generation;
+            if (!keep_empty_recovery && !resume_forward_fill) {
+                fill_active = false;
+            }
+            if (!resume_forward_fill) {
+                resume_newest_forward_fill = false;
+            }
+            keep_bottom = false;
+        }
+
+        std::vector<int> evicted_rows;
+        std::size_t evicted_count = 0;
+        const bool was_newest = window.history_appended(
+            retention == 0 ? std::numeric_limits<std::size_t>::max() : retention,
+            &evicted_count, &evicted_rows);
+        if (evicted_count > 0) {
+            for (std::size_t i = 0; i < evicted_count; ++i) {
+                evicted_hashes.insert(retained[i].message_hash);
+            }
+            stored.erase(stored.begin(), stored.begin() + evicted_count);
+            retained.erase(retained.begin(), retained.begin() + evicted_count);
+            for (auto& old : stored) {
+                old.history_index -= evicted_count;
+            }
+            for (auto& old : retained) {
+                old.history_index -= evicted_count;
+            }
+            std::set<std::size_t> shifted;
+            for (const std::size_t index : skipped) {
+                if (index >= evicted_count) {
+                    shifted.insert(index - evicted_count);
+                }
+            }
+            skipped.swap(shifted);
+        }
+        for (int row : evicted_rows) {
+            live_rows.erase(row);
+        }
+        item.history_index = stored.size() - 1;
+        stored.back().history_index = item.history_index;
+        retained.back().history_index = item.history_index;
+
+        if (resume_forward_fill && evicted_count > 0 &&
+            window.newestPageTracking()) {
+            fill_target = evicted_count < fill_target
+                              ? fill_target - evicted_count
+                              : 0;
+        }
+        if (was_newest) {
+            const std::size_t page_start =
+                stored.size() > 10 ? stored.size() - 10 : 0;
+            if (resume_forward_fill && !window.newestPageTracking()) {
+                fill_target = page_start;
+            }
+            window.beginNewestPage(page_start, window.all_count());
+            if (resume_forward_fill) {
+                fill_active = window.start() > fill_target;
+                if (!fill_active) {
+                    resume_newest_forward_fill = false;
+                }
+            }
+        }
+
+        std::size_t recovery_end = 0;
+        if (!was_newest && (evicted_count > 0 || keep_empty_recovery) &&
+            window.replacement_page(10, &recovery_end)) {
+            keep_bottom = false;
+            resume_newest_forward_fill = false;
+            fill_reverse = true;
+            fill_target = recovery_end;
+            window.beginNewestPage(window.end(), recovery_end);
+            fill_active = true;
+        }
+        if (!was_newest && evicted_count == 0) {
+            return false;
+        }
+
+        const bool visible_newest = was_newest && was_at_bottom;
+        if (was_newest) {
+            pushBack(item);
+        }
+        last_read = visible_newest && window.isNewestPageRendered();
+        return last_read;
+    }
+
+    void userReversePage() {
+        CHECK(window.end() < window.all_count());
+        resume_newest_forward_fill = false;
+        keep_bottom = false;
+        fill_reverse = true;
+        const std::size_t page_start = window.end();
+        const std::size_t remaining = window.all_count() - page_start;
+        fill_target = remaining > 10 ? page_start + 10 : window.all_count();
+        window.beginNewestPage(page_start, fill_target);
+        fill_active = true;
     }
 
     void checkCounts() const {
@@ -496,6 +747,134 @@ void newestPageTrackingSurvivesEmptyRecovery() {
     }
 }
 
+void coldOpenArrivalRetriesAfterRepeatedArrivals() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    CHECK(harness.fill_active);
+    CHECK(harness.window.start() == 97);
+    CHECK(harness.fill_target == 90);
+
+    harness.captureForwardBatch(2);
+    CHECK(harness.loading_more);
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(harness.fill_active);
+    CHECK(harness.resume_newest_forward_fill);
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(harness.generation == 2);
+
+    // Both arrivals invalidate the originally captured batch. The replacement
+    // batches must start from the current window boundary, not the stale one.
+    CHECK(!harness.commitPendingForwardBatch());
+    CHECK(!harness.loading_more);
+    harness.drainForwardFill();
+    CHECK(harness.window.start() == 90);
+    CHECK(harness.window.isNewestPageRendered());
+    CHECK(!harness.resume_newest_forward_fill);
+    harness.checkCounts();
+
+    // Off-screen arrivals do not acknowledge read; a later visible arrival
+    // does so only after the newly requested row has also rendered.
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(harness.liveArrivalWithFill(0, true));
+    harness.checkCounts();
+}
+
+void coldOpenArrivalBetweenBatchesRetries() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(harness.fill_active);
+    CHECK(!harness.loading_more);
+    CHECK(harness.resume_newest_forward_fill);
+    harness.drainForwardFill();
+    CHECK(harness.window.start() == 90);
+    CHECK(harness.window.isNewestPageRendered());
+    harness.checkCounts();
+}
+
+void coldOpenRetentionAdjustsRetryTarget() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    harness.captureForwardBatch(2);
+    CHECK(!harness.liveArrivalWithFill(100, false));
+    CHECK(harness.fill_target == 89);
+    CHECK(harness.window.start() == 96);
+    CHECK(!harness.liveArrivalWithFill(100, false));
+    CHECK(harness.fill_target == 88);
+    CHECK(harness.window.start() == 95);
+    CHECK(!harness.commitPendingForwardBatch());
+    harness.drainForwardFill();
+    CHECK(harness.window.start() == 88);
+    CHECK(harness.window.isNewestPageRendered());
+    harness.checkCounts();
+}
+
+void committedInvalidMetadataKeepsNewestPageUnread() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    harness.skipped.insert(96);
+    harness.captureForwardBatch(2);
+    CHECK(harness.commitPendingForwardBatch());
+    CHECK(harness.window.start() == 95);
+    CHECK(!harness.window.isNewestPageRendered());
+
+    // The next batch is cancelled by an arrival. Retrying the older boundary
+    // must not turn the already committed invalid row into a readable page.
+    harness.captureForwardBatch(2);
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(!harness.commitPendingForwardBatch());
+    harness.drainForwardFill();
+    CHECK(harness.window.start() == 90);
+    CHECK(!harness.window.isNewestPageRendered());
+    CHECK(!harness.liveArrivalWithFill(0, true));
+    harness.checkCounts();
+}
+
+void staleTickCannotStopReplacementReversePage() {
+    beginTest();
+    Harness harness;
+    harness.window.clear();
+    harness.live_rows.clear();
+    harness.skipped.clear();
+    harness.window.reset(100, 0);
+    harness.window.set_range(90, 90, 100);
+    harness.window.beginNewestPage(90, 95);
+    harness.commitReverseBatch(90, 95);
+    CHECK(harness.window.end() == 95);
+    CHECK(!harness.window.at_newest());
+
+    harness.fill_target = 80;
+    harness.fill_reverse = false;
+    harness.fill_active = true;
+    harness.keep_bottom = false;
+    harness.resume_newest_forward_fill = false;
+    harness.generation = 0;
+    harness.clearPending();
+    harness.captureForwardBatch(2);
+    const std::size_t tick_generation = harness.generation;
+    const bool tick_reverse = harness.fill_reverse;
+
+    // An off-newest arrival cancels the forward fill. User paging then arms a
+    // reverse replacement, which must not be stopped by the old forward tick.
+    CHECK(!harness.liveArrivalWithFill(0, false));
+    CHECK(!harness.fill_active);
+    harness.resume_newest_forward_fill = true;
+    harness.userReversePage();
+    CHECK(!harness.resume_newest_forward_fill);
+    const std::size_t replacement_target = harness.fill_target;
+    CHECK(!harness.commitPendingForwardBatch());
+    harness.finishForwardTick(tick_generation, tick_reverse);
+    CHECK(harness.fill_active);
+    CHECK(harness.fill_reverse);
+    CHECK(harness.fill_target == replacement_target);
+    CHECK(harness.bottom_scrolls == 0);
+    harness.checkCounts();
+}
+
 void scrollDecisionRequiresUserVisibleNewestPage() {
     beginTest();
     const auto programmatic = makeChatScrollDecision(false, false, true, false, false, true);
@@ -573,6 +952,11 @@ int main() {
     newestPageTrackingAcrossReversePages();
     newestPageTrackingHandlesRetention();
     newestPageTrackingSurvivesEmptyRecovery();
+    coldOpenArrivalRetriesAfterRepeatedArrivals();
+    coldOpenArrivalBetweenBatchesRetries();
+    coldOpenRetentionAdjustsRetryTarget();
+    committedInvalidMetadataKeepsNewestPageUnread();
+    staleTickCannotStopReplacementReversePage();
     scrollDecisionRequiresUserVisibleNewestPage();
     scrollDecisionHandlesSimultaneousEdges();
     storageRetentionBoundsLiveIndex();

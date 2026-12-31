@@ -211,6 +211,7 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
         _keep_bottom_during_background_fill.store(false);
         _bg_fill_target = _window.start();  // fill is a no-op now
     }
+    _resume_newest_forward_fill.store(false);
     _bg_fill_reverse.store(false);
 
     // LVGL-task side of a conversation open: navigation + list reset only.
@@ -384,6 +385,7 @@ void ChatScreen::prepare_conversation() {
         const bool initial_fill_active = _window.start() > _bg_fill_target;
         _bg_fill_reverse.store(false);
         _keep_bottom_during_background_fill.store(initial_fill_active);
+        _resume_newest_forward_fill.store(initial_fill_active);
         _bg_fill_active.store(initial_fill_active);
         // The commit rebuilt the list; any in-flight fill batch is stale.
         _fill_generation++;
@@ -413,6 +415,7 @@ void ChatScreen::refresh() {
     _bg_fill_active.store(false);
     _bg_fill_reverse.store(false);
     _keep_bottom_during_background_fill.store(false);
+    _resume_newest_forward_fill.store(false);
 }
 
 // Stream a page in either direction, called from UIManager::update() on the
@@ -422,7 +425,9 @@ void ChatScreen::tick_background_fill() {
     if (!_bg_fill_active.load()) {
         return;
     }
-    const bool reverse = _bg_fill_reverse.load();
+
+    bool reverse = false;
+    uint32_t generation = 0;
     size_t window_start = 0;
     size_t window_end = 0;
     size_t fill_target = 0;
@@ -430,53 +435,68 @@ void ChatScreen::tick_background_fill() {
         // The LVGL task may append a live row between main-loop ticks. Take
         // only a range snapshot here; never hold the lock during metadata I/O.
         LVGL_LOCK();
+        if (!_bg_fill_active.load()) {
+            return;
+        }
+        reverse = _bg_fill_reverse.load();
+        generation = _fill_generation;
         window_start = _window.start();
         window_end = _window.end();
         fill_target = _bg_fill_target;
+        if ((!reverse && window_start <= fill_target) ||
+            (reverse && window_end >= fill_target)) {
+            _bg_fill_active.store(false);
+            _keep_bottom_during_background_fill.store(false);
+            _resume_newest_forward_fill.store(false);
+            return;
+        }
     }
 
     if (!reverse) {
-        if (window_start <= fill_target) {
-            _bg_fill_active.store(false);
-            _keep_bottom_during_background_fill.store(false);
-            return;
-        }
         size_t remaining = window_start - fill_target;
         load_more_messages(remaining < BG_FILL_BATCH ? remaining : BG_FILL_BATCH);
-        if (_keep_bottom_during_background_fill.load()) {
-            scroll_to_bottom();
-        }
         {
             LVGL_LOCK();
+            if (_fill_generation != generation ||
+                reverse != _bg_fill_reverse.load() ||
+                !_bg_fill_active.load()) {
+                return;
+            }
             window_start = _window.start();
-        }
-        if (window_start <= fill_target) {
-            _bg_fill_active.store(false);
-            _keep_bottom_during_background_fill.store(false);
+            fill_target = _bg_fill_target;
+            if (_keep_bottom_during_background_fill.load()) {
+                scroll_to_bottom();
+            }
+            if (window_start <= fill_target) {
+                _bg_fill_active.store(false);
+                _keep_bottom_during_background_fill.store(false);
+                _resume_newest_forward_fill.store(false);
+            }
         }
         return;
     }
 
-    if (window_end >= fill_target) {
-        _bg_fill_active.store(false);
-        _keep_bottom_during_background_fill.store(false);
-        return;
-    }
     size_t remaining = fill_target - window_end;
     load_more_messages(remaining < BG_FILL_BATCH ? remaining : BG_FILL_BATCH);
-    if (_keep_bottom_during_background_fill.load()) {
-        scroll_to_bottom();
-    }
     {
         LVGL_LOCK();
+        if (_fill_generation != generation ||
+            reverse != _bg_fill_reverse.load() ||
+            !_bg_fill_active.load()) {
+            return;
+        }
         window_end = _window.end();
         // load_more_messages() may re-arm an empty reverse recovery after
         // invalid metadata. Use the current target before deciding to stop.
         fill_target = _bg_fill_target;
-    }
-    if (window_end >= fill_target) {
-        _bg_fill_active.store(false);
-        _keep_bottom_during_background_fill.store(false);
+        if (_keep_bottom_during_background_fill.load()) {
+            scroll_to_bottom();
+        }
+        if (window_end >= fill_target) {
+            _bg_fill_active.store(false);
+            _keep_bottom_during_background_fill.store(false);
+            _resume_newest_forward_fill.store(false);
+        }
     }
 }
 
@@ -616,6 +636,7 @@ void ChatScreen::load_more_messages(size_t batch) {
                 // instead of waiting for a scroll event from an empty list.
                 _bg_fill_target = recovery_end;
                 _window.beginNewestPage(_window.end(), recovery_end);
+                _resume_newest_forward_fill.store(false);
                 _bg_fill_active.store(true);
             }
         }
@@ -695,6 +716,7 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         // Near the top: stream older messages incrementally on the main loop.
         // Target and direction are visible before active is observed.
         screen->_keep_bottom_during_background_fill.store(false);
+        screen->_resume_newest_forward_fill.store(false);
         screen->_bg_fill_reverse.store(false);
         screen->_bg_fill_target = (screen->_window.start() > MESSAGES_PER_PAGE)
                                       ? screen->_window.start() - MESSAGES_PER_PAGE
@@ -705,6 +727,7 @@ void ChatScreen::on_scroll(lv_event_t* event) {
         // the bottom walks back toward the live end without reloading storage.
         // Keep the current row anchored; only cold-open background fill pins.
         screen->_keep_bottom_during_background_fill.store(false);
+        screen->_resume_newest_forward_fill.store(false);
         screen->_bg_fill_reverse.store(true);
         const size_t page_start = screen->_window.end();
         const size_t remaining = screen->_all_message_hashes.size() - page_start;
@@ -849,15 +872,26 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     // empty reverse fill armed so sustained arrivals cannot cancel recovery;
     // its generation still invalidates the stale commit and the next update
     // retries against the current retained index.
+    // A cold-open forward fill also stays armed: the generation bump invalidates
+    // only the captured batch, and the next tick retries the cancelled range.
     bool keep_empty_recovery = false;
+    bool resume_forward_fill = false;
     if (_bg_fill_active.load() || _loading_more) {
         keep_empty_recovery =
             _window.messages().empty() && _bg_fill_active.load() &&
             _bg_fill_reverse.load() && !_window.at_newest();
+        resume_forward_fill =
+            _resume_newest_forward_fill.load() &&
+            !_bg_fill_reverse.load() &&
+            _window.newestPageTracking() && _window.at_newest();
         _fill_generation++;
-        if (!keep_empty_recovery) {
+        if (!keep_empty_recovery && !resume_forward_fill) {
             _bg_fill_active.store(false);
         }
+        if (!resume_forward_fill) {
+            _resume_newest_forward_fill.store(false);
+        }
+        // Background bottom-pinning is not proof that this row is visible.
         _keep_bottom_during_background_fill.store(false);
     }
     // Likewise, do not let an in-flight prepare overwrite the new history.
@@ -880,6 +914,12 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             _all_message_hashes.begin() + evicted_history);
     }
     item.history_index = _all_message_hashes.size() - 1;
+    if (resume_forward_fill && evicted_history > 0 &&
+        _window.newestPageTracking()) {
+        _bg_fill_target = evicted_history < _bg_fill_target
+                              ? _bg_fill_target - evicted_history
+                              : 0;
+    }
     if (was_newest) {
         // Extend an active request, or arm a fresh last page if retention
         // disarmed it. The new row is rendered below even when it is off-screen;
@@ -887,7 +927,17 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         const size_t page_start = _all_message_hashes.size() > MESSAGES_PER_PAGE
                                       ? _all_message_hashes.size() - MESSAGES_PER_PAGE
                                       : 0;
+        if (resume_forward_fill && !_window.newestPageTracking()) {
+            // Retention disarmed the old request; complete the fresh last page.
+            _bg_fill_target = page_start;
+        }
         _window.beginNewestPage(page_start, _all_message_hashes.size());
+        if (resume_forward_fill) {
+            _bg_fill_active.store(_window.start() > _bg_fill_target);
+            if (!_bg_fill_active.load()) {
+                _resume_newest_forward_fill.store(false);
+            }
+        }
     }
     size_t recovery_end = 0;
     if (!was_newest && (evicted_history > 0 || keep_empty_recovery) &&
@@ -897,6 +947,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         // cannot be relied on to emit the scroll event that would do this.
         // Do not pin the viewport or synthesize a scroll event here.
         _keep_bottom_during_background_fill.store(false);
+        _resume_newest_forward_fill.store(false);
         _bg_fill_reverse.store(true);
         _bg_fill_target = recovery_end;
         _window.beginNewestPage(_window.end(), recovery_end);
@@ -911,11 +962,10 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         return false;
     }
 
-    // The range can be at the newest end while the user is still viewing an
-    // older viewport. Only a bottom-visible arrival is immediately read.
-    const bool visible_newest =
-        was_newest &&
-        (was_at_bottom || _keep_bottom_during_background_fill.load());
+        // The range can be at the newest end while the user is still viewing an
+        // older viewport. Only a bottom-visible arrival is immediately read.
+        // Background bottom-pinning alone is not proof of visibility.
+        const bool visible_newest = was_newest && was_at_bottom;
     if (was_newest) {
         lv_obj_t* row = create_message_bubble(item);
         lv_obj_t* evicted_row = nullptr;

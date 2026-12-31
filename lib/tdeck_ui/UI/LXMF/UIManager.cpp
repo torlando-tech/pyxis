@@ -2006,7 +2006,8 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         // index commit is deferred to UIManager::update() like the click-path
         // badge clear.
         rendered_immediately = _chat_screen->add_message(message, false);
-        if (rendered_immediately && _conversation_list_screen) {
+        if (rendered_immediately && _chat_screen->newestPageRendered() &&
+            _conversation_list_screen) {
             _conversation_list_screen->request_mark_read(message.source_hash());
         }
     }

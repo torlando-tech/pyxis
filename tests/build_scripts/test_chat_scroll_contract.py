@@ -177,14 +177,36 @@ def test_add_message_reports_only_actual_row_rendering():
     assert "return false;" in add
     assert "std::find(_all_message_hashes.begin()" in add
     # A newest range does not imply a visible viewport. The return value used
-    # by UIManager must be true only when the arrival is shown at the bottom.
-    assert "const bool visible_newest =" in add
-    assert "was_newest &&" in add
-    assert "was_at_bottom" in add
-    assert "_keep_bottom_during_background_fill.load()" in add
+    # by UIManager still reports a visible row; UIManager separately requires
+    # the complete newest page before clearing the unread badge.
+    assert "const bool visible_newest = was_newest && was_at_bottom;" in add
     assert "if (visible_newest)" in add
     assert "return visible_newest;" in add
     assert "return was_newest;" not in add
+    assert "newestPageRendered" in header
+    assert "_resume_newest_forward_fill" in add
+    assert "_bg_fill_target - evicted_history" in add
+
+
+def test_cold_open_arrival_retries_and_rejects_stale_ticks():
+    source = CHAT_CPP.read_text()
+    header = CHAT_H.read_text()
+    tick = function_body(source, "void ChatScreen::tick_background_fill()", "void ChatScreen::load_more_messages(")
+    add = function_body(
+        source,
+        "bool ChatScreen::add_message(",
+        "void ChatScreen::update_message_status(",
+    )
+    on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
+
+    assert "std::atomic<bool> _resume_newest_forward_fill" in header
+    assert "generation = _fill_generation;" in tick
+    assert tick.count("_fill_generation != generation") == 2
+    assert "reverse != _bg_fill_reverse.load()" in tick
+    assert "_resume_newest_forward_fill.load()" in add
+    assert "if (!keep_empty_recovery && !resume_forward_fill)" in add
+    assert "_bg_fill_target - evicted_history" in add
+    assert "_resume_newest_forward_fill.store(false);" in on_scroll
 
 
 def test_show_resolves_hidden_layout_before_presenting_newest_message():

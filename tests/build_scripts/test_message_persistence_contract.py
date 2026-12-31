@@ -107,7 +107,7 @@ def test_duplicate_incoming_message_returns_before_ui_and_notification():
     assert duplicate_check < save < duplicate_return < ui_update < notification
 
 
-def test_incoming_message_marks_read_only_when_row_is_rendered():
+def test_incoming_message_marks_read_only_for_complete_visible_newest_page():
     source = UI_MANAGER.read_text()
     body = function_body(
         source,
@@ -118,11 +118,11 @@ def test_incoming_message_marks_read_only_when_row_is_rendered():
     # add_message() returns false when the user is browsing older history.
     # This new arrival must not clear the unread state or suppress the sound.
     # Duplicates return before this path, so hidden chats do not beep either.
+    # A visible row is not enough during an incomplete background fill: the
+    # complete newest-page query is a separate read-acknowledgement gate.
     assert "rendered_immediately = _chat_screen->add_message(message, false);" in body
-    assert (
-        "if (rendered_immediately && _conversation_list_screen) {\n"
-        "            _conversation_list_screen->request_mark_read(message.source_hash());"
-    ) in body
+    assert "if (rendered_immediately && _chat_screen->newestPageRendered() &&" in body
+    assert "_conversation_list_screen->request_mark_read(message.source_hash());" in body
     assert "(!viewing_this_chat || !rendered_immediately)" in body
 
 
