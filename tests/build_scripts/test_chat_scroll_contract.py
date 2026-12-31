@@ -203,6 +203,8 @@ def test_cold_open_arrival_retries_and_rejects_stale_ticks():
     assert "std::atomic<bool> _resume_newest_forward_fill" in header
     assert "std::atomic<bool> _deferred_newest_read" in header
     assert "_resume_newest_forward_fill.load()" in load
+    assert "_window.size() >= _window.capacity()" in load
+    assert "_window.rebaseNewestPage(_window.start(), _window.end());" in load
     assert "_deferred_newest_read.store(" in add
     assert "stop_forward_fill();" in tick
     assert "lv_obj_get_scroll_bottom(_message_list) <= 5" in source

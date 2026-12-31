@@ -76,13 +76,13 @@ struct Harness {
         live_rows.insert(row);
     }
 
-    void pushFront(const Item& item, bool evict_oldest = false) {
+    void pushFront(const Item& item) {
         if (skipped.count(item.history_index)) {
             return;
         }
         const int row = static_cast<int>(item.message_hash + 1);
         int evicted = -1;
-        window.push_front(item, row, &evicted, evict_oldest);
+        window.push_front(item, row, &evicted);
         if (evicted >= 0) {
             live_rows.erase(evicted);
         }
@@ -274,9 +274,20 @@ struct Harness {
             if (skipped.count(index)) {
                 continue;
             }
-            const Item& item = stored[index];
-            pushFront(item, resume_newest_forward_fill);
-            rendered.push_back(item);
+            rendered.push_back(stored[index]);
+        }
+        if (resume_newest_forward_fill && !rendered.empty() &&
+            window.size() >= window.capacity()) {
+            clearPending();
+            if (window.at_newest() &&
+                window.size() == window.end() - window.start()) {
+                window.rebaseNewestPage(window.start(), window.end());
+            }
+            stopForwardFill();
+            return true;
+        }
+        for (const Item& item : rendered) {
+            pushFront(item);
         }
         window.recordRenderedBatch(pending_hashes, pending_indices, rendered);
         window.set_range(pending_new_start, window.end(), window.all_count());
@@ -857,27 +868,33 @@ void committedInvalidMetadataKeepsNewestPageUnread() {
     harness.checkCounts();
 }
 
-void coldOpenFillPreservesNewestWhenWindowFull() {
+void coldOpenFillStopsBeforeEvictingWhenWindowFull() {
     beginTest();
     Harness harness;
     harness.beginColdOpenFill();
     harness.captureForwardBatch(2);
 
-    // Sustained arrivals fill the bounded window while the original batch is
-    // still in flight. The retry must keep the live end at newest instead of
-    // evicting its back row during push_front().
+    // Sustained visible arrivals fill the bounded window while the original
+    // batch is in flight. The retry must stop without creating range gaps.
     for (int i = 0; i < 60; ++i) {
-        CHECK(!harness.liveArrivalWithFill(0, false));
+        CHECK(!harness.liveArrivalWithFill(0, true));
     }
     CHECK(harness.window.size() == harness.window.capacity());
     CHECK(harness.window.at_newest());
     CHECK(harness.fill_active);
     CHECK(!harness.commitPendingForwardBatch());
+    CHECK(!harness.loading_more);
     harness.drainForwardFill();
+    CHECK(!harness.fill_active);
     CHECK(harness.window.at_newest());
-    CHECK(harness.window.messages().back().history_index + 1 ==
-          harness.window.all_count());
+    CHECK(harness.window.start() > harness.fill_target);
+    CHECK(harness.window.size() == harness.window.capacity());
+    for (std::size_t i = 0; i < harness.window.messages().size(); ++i) {
+        CHECK(harness.window.messages()[i].history_index ==
+              harness.window.start() + i);
+    }
     CHECK(harness.window.isNewestPageRendered());
+    CHECK(harness.deferred_read_callbacks == 1);
     harness.checkCounts();
 }
 
@@ -1047,7 +1064,7 @@ int main() {
     coldOpenArrivalBetweenBatchesRetries();
     coldOpenRetentionAdjustsRetryTarget();
     committedInvalidMetadataKeepsNewestPageUnread();
-    coldOpenFillPreservesNewestWhenWindowFull();
+    coldOpenFillStopsBeforeEvictingWhenWindowFull();
     visibleIncompleteArrivalAcknowledgesAfterFill();
     deferredReadRequiresVisibleViewportAndRoute();
     staleTickCannotStopReplacementReversePage();

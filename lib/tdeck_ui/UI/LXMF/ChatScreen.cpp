@@ -665,12 +665,25 @@ void ChatScreen::load_more_messages(size_t batch) {
             }
         }
     } else {
+        // Live arrivals may fill the bounded window while this older batch is
+        // in flight. Do not prepend by evicting either end: that would leave a
+        // gap in the range used by later paging. Stop the obsolete cold-open
+        // fill and rebase read tracking to the contiguous rows now owned.
+        if (_resume_newest_forward_fill.load() && !items.empty() &&
+            _window.size() >= _window.capacity()) {
+            _loading_more = false;
+            if (_window.at_newest() &&
+                _window.size() == _window.end() - _window.start()) {
+                _window.rebaseNewestPage(_window.start(), _window.end());
+            }
+            stop_forward_fill();
+            return;
+        }
         for (const auto& item : items) {
             lv_obj_t* row = create_message_bubble(item);
             lv_obj_move_to_index(row, 0);
             lv_obj_t* evicted_row = nullptr;
-            if (_window.push_front(item, row, &evicted_row,
-                                   _resume_newest_forward_fill.load()) && evicted_row) {
+            if (_window.push_front(item, row, &evicted_row) && evicted_row) {
                 lv_obj_del(evicted_row);
             }
         }
