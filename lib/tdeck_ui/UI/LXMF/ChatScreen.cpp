@@ -645,7 +645,8 @@ void ChatScreen::load_more_messages(size_t batch) {
             lv_obj_t* row = create_message_bubble(item);
             lv_obj_move_to_index(row, 0);
             lv_obj_t* evicted_row = nullptr;
-            if (_window.push_front(item, row, &evicted_row) && evicted_row) {
+            if (_window.push_front(item, row, &evicted_row,
+                                   _resume_newest_forward_fill.load()) && evicted_row) {
                 lv_obj_del(evicted_row);
             }
         }

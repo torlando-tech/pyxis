@@ -169,14 +169,19 @@ public:
     // Prepending evicts the newest rendered row when full. Appending evicts
     // the oldest rendered row when full. The returned row belongs to the
     // eviction and remains owned by the caller (for example, an LVGL object).
-    bool push_front(const Item& item, Row row, Row* evicted_row = nullptr) {
+    // Prepending normally evicts the newest row for older-history paging. A
+    // cold-open newest-page fill instead evicts the oldest row so its live end
+    // remains at newest and later arrivals can extend the request.
+    bool push_front(const Item& item, Row row, Row* evicted_row = nullptr,
+                    bool evict_oldest = false) {
         if (_capacity == 0) {
             return false;
         }
         bool evicted = false;
         if (_messages.size() >= _capacity) {
             evicted = true;
-            auto it = _rows.find(_messages.back().message_hash);
+            auto& victim = evict_oldest ? _messages.front() : _messages.back();
+            auto it = _rows.find(victim.message_hash);
             if (it != _rows.end()) {
                 if (evicted_row) {
                     *evicted_row = it->second;
@@ -185,11 +190,16 @@ public:
             } else if (evicted_row) {
                 *evicted_row = Row{};
             }
-            const size_t evicted_index = _messages.back().history_index;
-            _messages.pop_back();
-            // The next newer page must start at the actual removed row, not
-            // merely one slot back; intervening metadata may be missing.
-            _end = evicted_index;
+            const size_t evicted_index = victim.history_index;
+            if (evict_oldest) {
+                _messages.pop_front();
+                _start = evicted_index + 1;
+            } else {
+                _messages.pop_back();
+                // The next newer page must start at the actual removed row, not
+                // merely one slot back; intervening metadata may be missing.
+                _end = evicted_index;
+            }
         }
         _messages.push_front(item);
         _rows[item.message_hash] = row;

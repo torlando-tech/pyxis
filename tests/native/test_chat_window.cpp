@@ -72,13 +72,13 @@ struct Harness {
         live_rows.insert(row);
     }
 
-    void pushFront(const Item& item) {
+    void pushFront(const Item& item, bool evict_oldest = false) {
         if (skipped.count(item.history_index)) {
             return;
         }
         const int row = static_cast<int>(item.message_hash + 1);
         int evicted = -1;
-        window.push_front(item, row, &evicted);
+        window.push_front(item, row, &evicted, evict_oldest);
         if (evicted >= 0) {
             live_rows.erase(evicted);
         }
@@ -267,7 +267,7 @@ struct Harness {
                 continue;
             }
             const Item& item = stored[index];
-            pushFront(item);
+            pushFront(item, resume_newest_forward_fill);
             rendered.push_back(item);
         }
         window.recordRenderedBatch(pending_hashes, pending_indices, rendered);
@@ -834,6 +834,30 @@ void committedInvalidMetadataKeepsNewestPageUnread() {
     harness.checkCounts();
 }
 
+void coldOpenFillPreservesNewestWhenWindowFull() {
+    beginTest();
+    Harness harness;
+    harness.beginColdOpenFill();
+    harness.captureForwardBatch(2);
+
+    // Sustained arrivals fill the bounded window while the original batch is
+    // still in flight. The retry must keep the live end at newest instead of
+    // evicting its back row during push_front().
+    for (int i = 0; i < 60; ++i) {
+        CHECK(!harness.liveArrivalWithFill(0, false));
+    }
+    CHECK(harness.window.size() == harness.window.capacity());
+    CHECK(harness.window.at_newest());
+    CHECK(harness.fill_active);
+    CHECK(!harness.commitPendingForwardBatch());
+    harness.drainForwardFill();
+    CHECK(harness.window.at_newest());
+    CHECK(harness.window.messages().back().history_index + 1 ==
+          harness.window.all_count());
+    CHECK(harness.window.isNewestPageRendered());
+    harness.checkCounts();
+}
+
 void staleTickCannotStopReplacementReversePage() {
     beginTest();
     Harness harness;
@@ -956,6 +980,7 @@ int main() {
     coldOpenArrivalBetweenBatchesRetries();
     coldOpenRetentionAdjustsRetryTarget();
     committedInvalidMetadataKeepsNewestPageUnread();
+    coldOpenFillPreservesNewestWhenWindowFull();
     staleTickCannotStopReplacementReversePage();
     scrollDecisionRequiresUserVisibleNewestPage();
     scrollDecisionHandlesSimultaneousEdges();

@@ -198,8 +198,10 @@ def test_cold_open_arrival_retries_and_rejects_stale_ticks():
         "void ChatScreen::update_message_status(",
     )
     on_scroll = function_body(source, "void ChatScreen::on_scroll(", "lv_obj_t* ChatScreen::create_message_bubble(")
+    load = function_body(source, "void ChatScreen::load_more_messages(", "void ChatScreen::scroll_to_bottom()")
 
     assert "std::atomic<bool> _resume_newest_forward_fill" in header
+    assert "_resume_newest_forward_fill.load()" in load
     assert "generation = _fill_generation;" in tick
     assert tick.count("_fill_generation != generation") == 2
     assert "reverse != _bg_fill_reverse.load()" in tick
