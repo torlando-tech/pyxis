@@ -10,6 +10,7 @@
 namespace {
 
 using Pyxis::Chat::ChatWindow;
+using Pyxis::Chat::makeChatScrollDecision;
 
 struct Item {
     std::size_t message_hash;
@@ -114,6 +115,24 @@ struct Harness {
         return true;
     }
 
+    void commitReverseBatch(std::size_t start, std::size_t end) {
+        std::vector<std::size_t> hashes;
+        std::vector<std::size_t> indices;
+        std::vector<Item> rendered;
+        for (std::size_t i = start; i < end; ++i) {
+            hashes.push_back(stored[i].message_hash);
+            indices.push_back(i);
+            if (skipped.count(i)) {
+                continue;
+            }
+            pushBack(stored[i]);
+            rendered.push_back(stored[i]);
+        }
+        window.beginNewestPage(window.end(), end);
+        window.recordRenderedBatch(hashes, indices, rendered);
+        window.set_range(window.start(), end, window.all_count());
+    }
+
     bool liveArrival() {
         const std::size_t index = next_hash++;
         Item item{index, index, false};
@@ -132,18 +151,21 @@ struct Harness {
         ++next_hash;
         stored.push_back(item);
         retained.push_back(item);
-        if (retained.size() > retention) {
-            evicted_hashes.insert(retained.front().message_hash);
-            retained.erase(retained.begin());
-        }
 
         std::vector<int> evicted_rows;
         std::size_t evicted_count = 0;
         const bool was_newest = window.history_appended(
             retention, &evicted_count, &evicted_rows);
         if (evicted_count > 0) {
+            for (std::size_t i = 0; i < evicted_count; ++i) {
+                evicted_hashes.insert(retained[i].message_hash);
+            }
             stored.erase(stored.begin(), stored.begin() + evicted_count);
+            retained.erase(retained.begin(), retained.begin() + evicted_count);
             for (auto& old : stored) {
+                old.history_index -= evicted_count;
+            }
+            for (auto& old : retained) {
                 old.history_index -= evicted_count;
             }
         }
@@ -338,36 +360,176 @@ void storageRetentionBoundsLiveIndex() {
 
 void newestPageReadRequiresCompleteRender() {
     beginTest();
-    const std::vector<std::size_t> requested{97, 98, 99};
-
     Harness harness;
     harness.window.clear();
     harness.live_rows.clear();
     harness.skipped.insert(98);
-    harness.window.reset(100, 97);
-    std::vector<Item> rendered;
-    for (std::size_t i = 97; i < 100; ++i) {
-        if (!harness.skipped.count(i)) {
-            harness.pushBack(harness.stored[i]);
-            rendered.push_back(harness.stored[i]);
-        }
-    }
-    harness.window.set_range(97, 100, 100);
+    harness.window.reset(100, 0);
+    harness.window.set_range(97, 97, 100);
+    harness.window.beginNewestPage(97, 100);
+
+    // The first batch contains an invalid entry; the final valid batch must
+    // not make the page look completely rendered.
+    harness.commitReverseBatch(97, 99);
+    harness.commitReverseBatch(99, 100);
     CHECK(harness.window.at_newest());
     CHECK(harness.window.messages().back().message_hash == 99);
-    CHECK(!harness.window.isNewestPageRendered(requested, rendered));
+    CHECK(!harness.window.isNewestPageRendered());
 
+    // A valid page remains incomplete until its final batch arrives, then a
+    // live arrival extends the already-complete newest page.
     harness.skipped.clear();
     harness.window.clear();
     harness.live_rows.clear();
-    harness.window.reset(100, 97);
-    rendered.clear();
-    for (std::size_t i = 97; i < 100; ++i) {
-        harness.pushBack(harness.stored[i]);
-        rendered.push_back(harness.stored[i]);
+    harness.window.reset(100, 0);
+    harness.window.set_range(97, 97, 100);
+    harness.window.beginNewestPage(97, 100);
+    harness.commitReverseBatch(97, 99);
+    CHECK(!harness.window.isNewestPageRendered());
+    harness.commitReverseBatch(99, 100);
+    CHECK(harness.window.isNewestPageRendered());
+    CHECK(harness.liveArrival());
+    CHECK(harness.window.isNewestPageRendered());
+}
+
+void newestPageTrackingAcrossReversePages() {
+    beginTest();
+    for (int invalid = 0; invalid < 2; ++invalid) {
+        Harness harness;
+        harness.window.clear();
+        harness.live_rows.clear();
+        harness.skipped.clear();
+        harness.window.reset(100, 0);
+        harness.window.set_range(90, 90, 100);
+        harness.window.beginNewestPage(90, 95);
+        if (invalid) {
+            harness.skipped.insert(91);
+        }
+        harness.commitReverseBatch(90, 92);
+        harness.commitReverseBatch(92, 94);
+        harness.commitReverseBatch(94, 95);
+
+        // A later page must not reset and forget the earlier missing row.
+        harness.window.beginNewestPage(95, 100);
+        harness.commitReverseBatch(95, 97);
+        harness.commitReverseBatch(97, 99);
+        harness.commitReverseBatch(99, 100);
+        CHECK(harness.window.at_newest());
+        CHECK(harness.window.messages().back().message_hash == 99);
+        if (invalid) {
+            CHECK(!harness.window.isNewestPageRendered());
+        } else {
+            CHECK(harness.window.isNewestPageRendered());
+        }
+        harness.checkCounts();
     }
-    harness.window.set_range(97, 100, 100);
-    CHECK(harness.window.isNewestPageRendered(requested, rendered));
+}
+
+void newestPageTrackingHandlesRetention() {
+    beginTest();
+    for (int invalid = 0; invalid < 2; ++invalid) {
+        Harness harness(10);
+        harness.window.clear();
+        harness.live_rows.clear();
+        harness.skipped.clear();
+        if (invalid) {
+            harness.skipped.insert(8);
+        }
+        for (std::size_t i = 0; i < 10; ++i) {
+            harness.pushBack(harness.stored[i]);
+        }
+        harness.window.set_range(0, 10, 10);
+        harness.window.beginNewestPage(0, 10);
+        CHECK(harness.window.isNewestPageRendered() == !invalid);
+
+        // Six oldest hashes are evicted, intersecting the requested page at
+        // its oldest end. Tracking must shift, not disable or forget a
+        // surviving invalid row.
+        CHECK(harness.liveArrivalBounded(5));
+        CHECK(harness.window.all_count() == 5);
+        if (invalid) {
+            CHECK(!harness.window.isNewestPageRendered());
+        } else {
+            CHECK(harness.window.isNewestPageRendered());
+        }
+        harness.checkCounts();
+    }
+}
+
+void newestPageTrackingSurvivesEmptyRecovery() {
+    beginTest();
+    for (int invalid = 0; invalid < 2; ++invalid) {
+        Harness harness(20);
+        harness.window.clear();
+        harness.live_rows.clear();
+        harness.skipped.clear();
+        harness.window.reset(20, 0);
+        harness.window.set_range(5, 5, 20);
+        harness.window.beginNewestPage(5, 10);
+        if (invalid) {
+            harness.skipped.insert(6);
+        }
+
+        // An arrival while paged away and an empty reverse recovery has no
+        // eviction. It must not disarm the active page sequence.
+        CHECK(!harness.liveArrival());
+        CHECK(harness.window.newestPageTracking());
+        std::size_t recovery_end = 0;
+        CHECK(harness.window.replacement_page(10, &recovery_end));
+        CHECK(recovery_end == 15);
+        harness.window.beginNewestPage(harness.window.end(), recovery_end);
+        for (std::size_t start = 5; start < recovery_end; start += 2) {
+            harness.commitReverseBatch(start, start + 2 < recovery_end ? start + 2 : recovery_end);
+        }
+        harness.window.beginNewestPage(15, 21);
+        for (std::size_t start = 15; start < 21; start += 2) {
+            harness.commitReverseBatch(start, start + 2 < 21 ? start + 2 : 21);
+        }
+        CHECK(harness.window.at_newest());
+        CHECK(harness.window.messages().back().message_hash == 20);
+        if (invalid) {
+            CHECK(!harness.window.isNewestPageRendered());
+        } else {
+            CHECK(harness.window.isNewestPageRendered());
+        }
+        harness.checkCounts();
+    }
+}
+
+void scrollDecisionRequiresUserVisibleNewestPage() {
+    beginTest();
+    const auto programmatic = makeChatScrollDecision(false, false, true, false, false, true);
+    CHECK(!programmatic.acknowledge_read);
+    CHECK(!programmatic.load_older);
+    CHECK(!programmatic.load_newer);
+
+    const auto offscreen = makeChatScrollDecision(true, false, false, false, false, true);
+    CHECK(!offscreen.acknowledge_read);
+
+    const auto incomplete = makeChatScrollDecision(true, false, true, false, false, false);
+    CHECK(!incomplete.acknowledge_read);
+}
+
+void scrollDecisionHandlesSimultaneousEdges() {
+    beginTest();
+    const auto both = makeChatScrollDecision(true, true, true, true, false, true);
+    CHECK(both.acknowledge_read);
+    CHECK(both.load_older);
+    CHECK(!both.load_newer);
+
+    const auto both_with_newer = makeChatScrollDecision(true, true, true, true, true, true);
+    CHECK(both_with_newer.acknowledge_read);
+    CHECK(both_with_newer.load_older);
+    CHECK(!both_with_newer.load_newer);
+
+    const auto incomplete = makeChatScrollDecision(true, true, true, true, false, false);
+    CHECK(!incomplete.acknowledge_read);
+    CHECK(incomplete.load_older);
+
+    const auto bottom_only = makeChatScrollDecision(true, false, true, false, true, false);
+    CHECK(!bottom_only.acknowledge_read);
+    CHECK(!bottom_only.load_older);
+    CHECK(bottom_only.load_newer);
 }
 
 void peerSwitchAndStatusLookup() {
@@ -408,6 +570,11 @@ int main() {
     liveArrivalDuringPagingStaysBounded();
     skippedMetadataPreservesReadableHistory();
     newestPageReadRequiresCompleteRender();
+    newestPageTrackingAcrossReversePages();
+    newestPageTrackingHandlesRetention();
+    newestPageTrackingSurvivesEmptyRecovery();
+    scrollDecisionRequiresUserVisibleNewestPage();
+    scrollDecisionHandlesSimultaneousEdges();
     storageRetentionBoundsLiveIndex();
     peerSwitchAndStatusLookup();
     std::cout << "chat window: " << tests_run << " tests passed, 0 failed\n";

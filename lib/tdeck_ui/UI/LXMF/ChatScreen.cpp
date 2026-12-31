@@ -373,6 +373,14 @@ void ChatScreen::prepare_conversation() {
         _bg_fill_target = (_all_message_hashes.size() > MESSAGES_PER_PAGE)
                               ? _all_message_hashes.size() - MESSAGES_PER_PAGE
                               : 0;
+        _window.beginNewestPage(_bg_fill_target, _all_message_hashes.size());
+        std::vector<size_t> initial_indices;
+        std::vector<RNS::Bytes> initial_hashes;
+        for (size_t i = display_start_idx; i < _all_message_hashes.size(); ++i) {
+            initial_indices.push_back(i);
+            initial_hashes.push_back(_all_message_hashes[i]);
+        }
+        _window.recordRenderedBatch(initial_hashes, initial_indices, items);
         const bool initial_fill_active = _window.start() > _bg_fill_target;
         _bg_fill_reverse.store(false);
         _keep_bottom_during_background_fill.store(initial_fill_active);
@@ -592,13 +600,14 @@ void ChatScreen::load_more_messages(size_t batch) {
                 lv_obj_del(evicted_row);
             }
         }
+        // Register the batch even when recovery begins without a prior
+        // on_scroll scheduling call. beginNewestPage preserves earlier
+        // requested indices and never moves the tracked end backwards.
+        _window.beginNewestPage(_window.end(), new_end_idx);
+        _window.recordRenderedBatch(hashes, hash_indices, items);
         _window.set_range(_window.start(), new_end_idx, _all_message_hashes.size());
-        // Invalid metadata can skip unread rows even when the range reaches
-        // the newest hash. Request read only after the complete page renders.
-        const bool rendered_newest = _window.isNewestPageRendered(hashes, items);
-        if (_window.at_newest() && rendered_newest && _mark_read_callback) {
-            _mark_read_callback(_peer_hash);
-        }
+        // Reaching the newest hash does not imply that the rows are visible.
+        // Read acknowledgement is handled by the user-driven scroll path.
         if (items.empty() && _window.messages().empty()) {
             size_t recovery_end = 0;
             if (_window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)) {
@@ -606,6 +615,7 @@ void ChatScreen::load_more_messages(size_t batch) {
                 // rendering rows. Keep recovery alive through retained hashes
                 // instead of waiting for a scroll event from an empty list.
                 _bg_fill_target = recovery_end;
+                _window.beginNewestPage(_window.end(), recovery_end);
                 _bg_fill_active.store(true);
             }
         }
@@ -618,6 +628,7 @@ void ChatScreen::load_more_messages(size_t batch) {
                 lv_obj_del(evicted_row);
             }
         }
+        _window.recordRenderedBatch(hashes, hash_indices, items);
         _window.set_range(new_start_idx, _window.end(), _all_message_hashes.size());
     }
 
@@ -664,8 +675,23 @@ void ChatScreen::on_scroll(lv_event_t* event) {
     const bool user_driven = lv_event_get_param(event) != nullptr;
     const bool at_top = lv_obj_get_scroll_top(screen->_message_list) <= 5;
     const bool at_bottom = lv_obj_get_scroll_bottom(screen->_message_list) <= 5;
+    const auto decision = Pyxis::Chat::makeChatScrollDecision(
+        user_driven, at_top, at_bottom,
+        screen->_window.start() > 0,
+        screen->_window.end() < screen->_all_message_hashes.size(),
+        screen->_window.isNewestPageRendered());
 
-    if (at_top && screen->_window.start() > 0) {
+    // Read acknowledgement is independent of older paging: when both edges
+    // are true, acknowledge a complete visible newest page and still page.
+    if (decision.acknowledge_read &&
+        !screen->_window.messages().empty() &&
+        screen->_window.messages().back().history_index + 1 ==
+            screen->_all_message_hashes.size() &&
+        screen->_mark_read_callback) {
+        screen->_mark_read_callback(screen->_peer_hash);
+    }
+
+    if (decision.load_older) {
         // Near the top: stream older messages incrementally on the main loop.
         // Target and direction are visible before active is observed.
         screen->_keep_bottom_during_background_fill.store(false);
@@ -674,25 +700,19 @@ void ChatScreen::on_scroll(lv_event_t* event) {
                                       ? screen->_window.start() - MESSAGES_PER_PAGE
                                       : 0;
         screen->_bg_fill_active.store(true);
-    } else if (at_bottom && screen->_window.end() < screen->_all_message_hashes.size()) {
+    } else if (decision.load_newer) {
         // A bounded older window may have evicted its newest rows. Paging at
         // the bottom walks back toward the live end without reloading storage.
         // Keep the current row anchored; only cold-open background fill pins.
         screen->_keep_bottom_during_background_fill.store(false);
         screen->_bg_fill_reverse.store(true);
-        const size_t remaining = screen->_all_message_hashes.size() - screen->_window.end();
+        const size_t page_start = screen->_window.end();
+        const size_t remaining = screen->_all_message_hashes.size() - page_start;
         screen->_bg_fill_target = remaining > MESSAGES_PER_PAGE
-                                      ? screen->_window.end() + MESSAGES_PER_PAGE
+                                      ? page_start + MESSAGES_PER_PAGE
                                       : screen->_all_message_hashes.size();
+        screen->_window.beginNewestPage(page_start, screen->_bg_fill_target);
         screen->_bg_fill_active.store(true);
-    } else if (user_driven && at_bottom && screen->_window.at_newest() &&
-               !screen->_window.messages().empty() &&
-               screen->_window.messages().back().history_index + 1 ==
-                   screen->_all_message_hashes.size() &&
-               screen->_mark_read_callback) {
-        // The arrival may have been rendered off-screen; the user must still
-        // scroll to the visible newest end before its unread state is cleared.
-        screen->_mark_read_callback(screen->_peer_hash);
     }
 }
 
@@ -829,8 +849,9 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
     // empty reverse fill armed so sustained arrivals cannot cancel recovery;
     // its generation still invalidates the stale commit and the next update
     // retries against the current retained index.
+    bool keep_empty_recovery = false;
     if (_bg_fill_active.load() || _loading_more) {
-        const bool keep_empty_recovery =
+        keep_empty_recovery =
             _window.messages().empty() && _bg_fill_active.load() &&
             _bg_fill_reverse.load() && !_window.at_newest();
         _fill_generation++;
@@ -859,8 +880,17 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
             _all_message_hashes.begin() + evicted_history);
     }
     item.history_index = _all_message_hashes.size() - 1;
+    if (was_newest) {
+        // Extend an active request, or arm a fresh last page if retention
+        // disarmed it. The new row is rendered below even when it is off-screen;
+        // a later user-driven bottom scroll is still required for read state.
+        const size_t page_start = _all_message_hashes.size() > MESSAGES_PER_PAGE
+                                      ? _all_message_hashes.size() - MESSAGES_PER_PAGE
+                                      : 0;
+        _window.beginNewestPage(page_start, _all_message_hashes.size());
+    }
     size_t recovery_end = 0;
-    if (!was_newest && evicted_history > 0 &&
+    if (!was_newest && (evicted_history > 0 || keep_empty_recovery) &&
         _window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)) {
         // Retention can remove every row while the user is viewing older
         // history. Arm the existing main-loop pager directly: an empty list
@@ -869,6 +899,7 @@ bool ChatScreen::add_message(const ::LXMF::LXMessage& message, bool outgoing) {
         _keep_bottom_during_background_fill.store(false);
         _bg_fill_reverse.store(true);
         _bg_fill_target = recovery_end;
+        _window.beginNewestPage(_window.end(), recovery_end);
         _bg_fill_active.store(true);
     }
     for (lv_obj_t* evicted_row : history_evicted_rows) {

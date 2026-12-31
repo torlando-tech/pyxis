@@ -28,6 +28,7 @@ def test_initial_background_fill_stays_at_newest_message():
     assert helper.index("lv_obj_update_layout(_message_list)") < helper.index(
         "lv_obj_scroll_to_y(_message_list, LV_COORD_MAX, LV_ANIM_OFF)"
     )
+    assert "_window.beginNewestPage(_bg_fill_target, _all_message_hashes.size());" in prepare
 
     # Cold-open I/O (identity recall, display name, message index, per-message
     # metadata) runs on the main loop in prepare_conversation, between the
@@ -60,7 +61,7 @@ def test_initial_background_fill_stays_at_newest_message():
     assert stop_pinning < user_fill
 
 
-def test_deferred_arrival_requests_read_only_after_newest_page_commit():
+def test_reverse_page_commit_never_requests_read():
     source = CHAT_CPP.read_text()
     header = CHAT_H.read_text()
     ui_source = UI_MANAGER.read_text()
@@ -83,20 +84,10 @@ def test_deferred_arrival_requests_read_only_after_newest_page_commit():
     assert "void set_mark_read_callback(MarkReadCallback callback);" in header
     assert "_mark_read_callback" not in add
 
-    # Only a committed reverse page that actually reaches the newest boundary
-    # may request read. In particular, a stale metadata commit returns before
-    # this branch and cannot notify for a newly opened peer.
-    reverse_commit = load[load.rindex("    if (reverse) {"):]
-    callback = reverse_commit.index("_mark_read_callback(_peer_hash);")
-    # Invalid metadata can advance the range to the newest hash without
-    # rendering that hash (or any row). Require the actual back row to match
-    # the requested newest hash before requesting the unread clear.
-    rendered = reverse_commit[:callback]
-    assert "_window.at_newest()" in rendered
-    assert "_window.isNewestPageRendered(hashes, items)" in rendered
-    assert "rendered_newest && _mark_read_callback" in reverse_commit
-    assert reverse_commit.index("_window.set_range") < callback
-    assert callback < reverse_commit.index("_loading_more = false")
+    # Reaching the newest hash in a reverse commit is not a visibility event.
+    # Read acknowledgement belongs solely to on_scroll's user-driven path.
+    assert "_mark_read_callback" not in load
+    assert "isNewestPageRendered" not in load
 
     # The callback is a queue request, not a store write. UIManager admits it
     # only while the same peer's chat route is visible, so a stale or hidden
@@ -116,9 +107,10 @@ def test_user_newer_page_preserves_viewport_anchor():
     # A cold-open fill opts into bottom pinning in prepare_conversation(). A
     # user paging newer from a bounded older window must instead keep the
     # surviving row anchor through load_more_messages()' restoration path.
-    reverse_page = on_scroll[on_scroll.index("    } else if (at_bottom"):]
+    reverse_page = on_scroll[on_scroll.index("    } else if (decision.load_newer) {"):]
     assert "screen->_keep_bottom_during_background_fill.store(false);" in reverse_page
     assert "screen->_keep_bottom_during_background_fill.store(true);" not in reverse_page
+    assert "screen->_window.beginNewestPage(page_start, screen->_bg_fill_target);" in reverse_page
 
 
 def test_user_scroll_to_current_newest_bottom_queues_mark_read():
@@ -128,13 +120,19 @@ def test_user_scroll_to_current_newest_bottom_queues_mark_read():
     # LVGL supplies an input device for a user scroll-end event, but NULL for
     # programmatic bottom-scroll and anchor-restoration events. Only the user
     # event may acknowledge the conversation after the newest row is reached.
-    user_event = on_scroll.index("lv_event_get_param(event) != nullptr")
-    newest = on_scroll.index("_window.at_newest()", user_event)
-    callback = on_scroll.index("screen->_mark_read_callback(screen->_peer_hash);", newest)
-    assert "user_driven && at_bottom" in on_scroll[user_event:newest]
+    decision = on_scroll.index("const auto decision = Pyxis::Chat::makeChatScrollDecision(")
+    assert "user_driven, at_top, at_bottom," in on_scroll[decision:]
+    assert "screen->_window.isNewestPageRendered())" in on_scroll[decision:]
+    callback = on_scroll.index("screen->_mark_read_callback(screen->_peer_hash);", decision)
     # The range can reach the newest hash even when metadata was skipped. The
-    # actual last row must also be present before the visible end is readable.
-    assert "messages().back().history_index" in on_scroll[newest:callback]
+    # helper must prove that every page row is present, including earlier
+    # batches, and the actual last row must be the newest row.
+    assert "decision.acknowledge_read" in on_scroll[decision:callback]
+    assert "messages().back().history_index" in on_scroll[decision:callback]
+    # When both edges are true, acknowledge first but retain older paging.
+    assert callback < on_scroll.index("if (decision.load_older) {", decision)
+    assert "if (decision.load_older) {" in on_scroll[callback:]
+    assert "if (decision.load_newer) {" in on_scroll[callback:]
 
 
 def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
@@ -163,6 +161,7 @@ def test_window_paging_uses_bounded_rows_and_invalidates_live_arrivals():
     assert "::LXMF::MAX_MESSAGES_PER_CONVERSATION" in add
     assert "_fill_generation++" in add
     assert "_window.find_row" in source
+    assert "_window.beginNewestPage(_window.end(), recovery_end);" in add
 
 
 def test_add_message_reports_only_actual_row_rendering():
@@ -207,6 +206,7 @@ def test_empty_reverse_recovery_rearms_before_stopping():
     # a scroll event from an empty LVGL list.
     reverse_commit = load[load.rindex("    if (reverse) {"):]
     assert "_window.replacement_page(MESSAGES_PER_PAGE, &recovery_end)" in reverse_commit
+    assert "_window.beginNewestPage(_window.end(), recovery_end);" in reverse_commit
     assert "_bg_fill_target = recovery_end" in reverse_commit
     assert "_bg_fill_active.store(true)" in reverse_commit
     assert reverse_commit.index("_bg_fill_target = recovery_end") < reverse_commit.index(

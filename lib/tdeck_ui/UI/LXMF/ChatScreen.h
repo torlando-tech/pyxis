@@ -184,9 +184,8 @@ public:
     void set_call_callback(CallCallback callback);
     void set_location_callback(LocationCallback callback);
 
-    // Queue a mark-read after a user-driven reverse page reaches the newest
-    // window and renders its newest message. UIManager owns the route/peer
-    // check and the existing queue.
+    // Queue a mark-read after a user-driven scroll shows a complete newest
+    // page. UIManager owns the route/peer check and the existing queue.
     void set_mark_read_callback(MarkReadCallback callback);
 
     /**
