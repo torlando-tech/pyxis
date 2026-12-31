@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <vector>
 
 namespace {
 
@@ -32,6 +33,35 @@ int main() {
 
     const UI::LXMF::ReadAcknowledgement empty{peer, RNS::Bytes()};
     CHECK(!UI::LXMF::read_acknowledgement_is_current(first, empty));
+
+    struct Metadata {
+        bool valid;
+        bool incoming;
+    };
+    const std::vector<RNS::Bytes> messages{first, newer};
+    int metadata_reads = 0;
+    auto outgoing = [&](const RNS::Bytes&) {
+        ++metadata_reads;
+        return Metadata{true, false};
+    };
+    CHECK(UI::LXMF::read_acknowledgement_allows_commit(request, messages, outgoing));
+    CHECK(metadata_reads == 1);
+
+    auto incoming = [&](const RNS::Bytes&) {
+        return Metadata{true, true};
+    };
+    CHECK(!UI::LXMF::read_acknowledgement_allows_commit(request, messages, incoming));
+
+    auto invalid = [&](const RNS::Bytes&) {
+        return Metadata{false, false};
+    };
+    CHECK(!UI::LXMF::read_acknowledgement_allows_commit(request, messages, invalid));
+
+    const std::vector<RNS::Bytes> missing_boundary{newer};
+    CHECK(!UI::LXMF::read_acknowledgement_allows_commit(request, missing_boundary, outgoing));
+    const std::vector<RNS::Bytes> no_newer_messages{first};
+    CHECK(UI::LXMF::read_acknowledgement_allows_commit(request, no_newer_messages, outgoing));
+    CHECK(!UI::LXMF::read_acknowledgement_allows_commit(empty, messages, outgoing));
 
     if (failures == 0) {
         std::cout << "read acknowledgement: 0 failed\n";

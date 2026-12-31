@@ -641,9 +641,20 @@ void ConversationListScreen::flush_pending_mark_reads() {
     for (const auto& request : batch) {
         const Bytes current_tail =
             _message_store->get_last_message_hash(request.peer_hash);
-        if (!read_acknowledgement_is_current(current_tail, request)) {
-            // A newer arrival (or tail change) makes this acknowledgement
-            // stale. Do not clear the newer message's unread state.
+        bool can_commit = read_acknowledgement_is_current(current_tail, request);
+        if (!can_commit) {
+            // An outgoing reply also advances the tail. Inspect every newer
+            // row: only valid outgoing metadata is safe to acknowledge. Any
+            // newer incoming or unreadable row fails closed.
+            const std::vector<Bytes> messages =
+                _message_store->get_messages_for_conversation(request.peer_hash);
+            can_commit = read_acknowledgement_allows_commit(
+                request, messages,
+                [this](const Bytes& hash) {
+                    return _message_store->load_message_metadata(hash);
+                });
+        }
+        if (!can_commit) {
             continue;
         }
         _message_store->mark_conversation_read(request.peer_hash);
