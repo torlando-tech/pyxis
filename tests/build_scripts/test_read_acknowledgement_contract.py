@@ -63,7 +63,10 @@ def test_only_committed_read_flush_schedules_conversation_refresh():
     list_header = (UI_DIR / "ConversationListScreen.h").read_text()
     conversation_list = (UI_DIR / "ConversationListScreen.cpp").read_text()
     ui = (UI_DIR / "UIManager.cpp").read_text()
+    ui_header = (UI_DIR / "UIManager.h").read_text()
 
+    assert "std::atomic<bool> _pending_conversation_refresh;" in ui_header
+    assert "volatile bool _pending_conversation_refresh;" not in ui_header
     assert "bool flush_pending_mark_reads();" in list_header
     assert "bool ConversationListScreen::flush_pending_mark_reads()" in conversation_list
     assert "bool committed = false;" in conversation_list
