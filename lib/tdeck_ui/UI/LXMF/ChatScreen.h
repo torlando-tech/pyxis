@@ -310,6 +310,10 @@ private:
     // completes. The tick rechecks the actual viewport before using the
     // UIManager callback's route/peer guard.
     std::atomic<bool> _deferred_newest_read{false};
+    // Conversation opening is acknowledged only after the initial/newest page
+    // has rendered and the viewport is confirmed bottom-visible. Unlike the
+    // live-arrival flag above, this remains pending while metadata is invalid.
+    std::atomic<bool> _initial_read_pending{false};
 
     // Long-press full-message view, deferred to the main loop. The LVGL
     // event handler only records the hash; tick_pending_full_message()
@@ -323,6 +327,7 @@ private:
     void load_more_messages(size_t batch = MESSAGES_PER_PAGE);
     void stop_forward_fill();
     void scroll_to_bottom();
+    void queue_initial_read_if_visible();
     static void on_scroll(lv_event_t* event);
 
     // Guards background-fill batches against a peer change or a re-arm

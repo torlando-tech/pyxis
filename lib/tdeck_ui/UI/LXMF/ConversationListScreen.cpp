@@ -770,23 +770,6 @@ void ConversationListScreen::flush_pending_index_commit() {
     _message_store->commit_index();
 }
 
-void ConversationListScreen::clear_unread_badge(lv_obj_t* container) {
-    // Remove the unread badge from a rendered conversation row. The badge
-    // is tracked in _badge_pool in lockstep with _conversation_containers,
-    // so locate the row by container and delete its stored badge object.
-    // (LVGL 8.4's lv_obj_t is opaque — no public child iteration — so a
-    // side table is the portable way to reach the badge on click.)
-    for (size_t i = 0; i < _conversation_containers.size(); ++i) {
-        if (_conversation_containers[i] == container) {
-            if (i < _badge_pool.size() && _badge_pool[i]) {
-                lv_obj_del(_badge_pool[i]);
-                _badge_pool[i] = nullptr;
-            }
-            return;
-        }
-    }
-}
-
 void ConversationListScreen::set_conversation_selected_callback(ConversationSelectedCallback callback) {
     _conversation_selected_callback = callback;
 }
@@ -1054,16 +1037,9 @@ void ConversationListScreen::on_conversation_clicked(lv_event_t* event) {
     Bytes* peer_hash = (Bytes*)lv_obj_get_user_data(target);
 
     if (peer_hash && screen->_conversation_selected_callback) {
-        // Clear the badge in the UI now; the store commit is deferred to
-        // UIManager::update() (mark_conversation_read() writes the
-        // LittleFS index and must not run under the LVGL lock).
-        screen->clear_unread_badge(target);
-        ReadAcknowledgement request{*peer_hash, Bytes()};
-        if (screen->_message_store) {
-            request.message_hash =
-                screen->_message_store->get_last_message_hash(*peer_hash);
-        }
-        screen->request_mark_read(request);
+        // The chat screen owns the initial read request. It is queued only
+        // after its newest page has rendered and is bottom-visible; opening
+        // must not acknowledge an unreadable or not-yet-rendered tail.
         screen->_conversation_selected_callback(*peer_hash);
     }
 }

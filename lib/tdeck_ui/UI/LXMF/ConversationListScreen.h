@@ -118,11 +118,6 @@ public:
     void flush_pending_mark_reads();
 
     /**
-     * Remove the unread badge from a rendered conversation row.
-     */
-    void clear_unread_badge(lv_obj_t* container);
-
-    /**
      * Queue a corrupt/unreadable message for deletion. The actual
      * store mutation (index commit + payload removal) is drained by
      * flush_pending_drops() OUTSIDE the LVGL lock, like mark-read.

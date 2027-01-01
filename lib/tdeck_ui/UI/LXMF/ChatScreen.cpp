@@ -172,6 +172,7 @@ void ChatScreen::create_input_area() {
 void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore& store) {
     LVGL_LOCK();
     _message_store = &store;
+    _initial_read_pending.store(true);
 
     // Same-peer re-open (back to the list and re-tap): the content is
     // already committed by prepare_conversation() and the rows are still
@@ -394,7 +395,9 @@ void ChatScreen::prepare_conversation() {
 
         _prepared_peer_hash = peer_hash;
         _prepared_message_count = _all_message_hashes.size();
+        _initial_read_pending.store(true);
         scroll_to_bottom();
+        queue_initial_read_if_visible();
     }
 }
 
@@ -419,6 +422,7 @@ void ChatScreen::refresh() {
     _keep_bottom_during_background_fill.store(false);
     _resume_newest_forward_fill.store(false);
     _deferred_newest_read.store(false);
+    _initial_read_pending.store(true);
 }
 
 void ChatScreen::stop_forward_fill() {
@@ -428,14 +432,15 @@ void ChatScreen::stop_forward_fill() {
     _bg_fill_active.store(false);
     _keep_bottom_during_background_fill.store(false);
     _resume_newest_forward_fill.store(false);
-    if (!deferred_read || !_window.isNewestPageRendered()) {
-        return;
+    if (deferred_read && _window.isNewestPageRendered()) {
+        lv_obj_update_layout(_message_list);
+        if (lv_obj_get_scroll_bottom(_message_list) <= 5 && _mark_read_callback) {
+            _initial_read_pending.store(false);
+            _mark_read_callback(
+                ReadAcknowledgement{_peer_hash, _window.messages().back().message_hash});
+        }
     }
-    lv_obj_update_layout(_message_list);
-    if (lv_obj_get_scroll_bottom(_message_list) <= 5 && _mark_read_callback) {
-        _mark_read_callback(
-            ReadAcknowledgement{_peer_hash, _window.messages().back().message_hash});
-    }
+    queue_initial_read_if_visible();
 }
 
 // Stream a page in either direction, called from UIManager::update() on the
@@ -458,6 +463,7 @@ void ChatScreen::tick_background_fill() {
         if (!_bg_fill_active.load()) {
             return;
         }
+        queue_initial_read_if_visible();
         reverse = _bg_fill_reverse.load();
         generation = _fill_generation;
         window_start = _window.start();
@@ -712,6 +718,7 @@ void ChatScreen::load_more_messages(size_t batch) {
         snprintf(log_buf, sizeof(log_buf), "  Now displaying %zu messages", _window.size());
         INFO(log_buf);
     }
+    queue_initial_read_if_visible();
 }
 
 void ChatScreen::scroll_to_bottom() {
@@ -725,6 +732,7 @@ void ChatScreen::scroll_to_bottom() {
 
 void ChatScreen::on_scroll(lv_event_t* event) {
     ChatScreen* screen = (ChatScreen*)lv_event_get_user_data(event);
+    screen->queue_initial_read_if_visible();
     if (screen->_bg_fill_active.load()) {
         return;
     }
@@ -1093,6 +1101,24 @@ void ChatScreen::set_mark_read_callback(MarkReadCallback callback) {
     _mark_read_callback = callback;
 }
 
+void ChatScreen::queue_initial_read_if_visible() {
+    // Called with LVGL_LOCK held. The pending flag is consumed only after the
+    // complete newest page and the actual bottom viewport both confirm that
+    // the user can see the boundary. Invalid metadata leaves it pending.
+    if (!_initial_read_pending.load() || !_mark_read_callback ||
+        _window.messages().empty() || !_window.isNewestPageRendered()) {
+        return;
+    }
+    lv_obj_update_layout(_message_list);
+    if (lv_obj_get_scroll_bottom(_message_list) > 5) {
+        return;
+    }
+    if (_initial_read_pending.exchange(false)) {
+        _mark_read_callback(
+            ReadAcknowledgement{_peer_hash, _window.messages().back().message_hash});
+    }
+}
+
 void ChatScreen::show() {
     LVGL_LOCK();
     lv_obj_clear_flag(_screen, LV_OBJ_FLAG_HIDDEN);
@@ -1100,6 +1126,7 @@ void ChatScreen::show() {
     // refresh() runs while this screen is hidden, so resolve the now-visible
     // flex layout once more before selecting the newest message offset.
     scroll_to_bottom();
+    queue_initial_read_if_visible();
 
     // Add buttons to default group for trackball navigation
     // Note: text area not included since edit mode consumes arrow keys
@@ -1119,6 +1146,7 @@ void ChatScreen::show() {
 
 void ChatScreen::hide() {
     LVGL_LOCK();
+    _initial_read_pending.store(false);
     // Remove from focus group when hiding
     lv_group_t* group = LVGL::LVGLInit::get_default_group();
     if (group) {

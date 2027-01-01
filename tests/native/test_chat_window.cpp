@@ -903,6 +903,35 @@ void committedInvalidMetadataKeepsNewestPageUnread() {
     harness.checkCounts();
 }
 
+void unreadableNewestInitialPageIsNotRendered() {
+    beginTest();
+    Harness harness;
+    harness.window.reset(100, 0);
+    harness.window.set_range(97, 97, 100);
+    harness.skipped.insert(99);
+    for (std::size_t i = 97; i < 99; ++i) {
+        harness.pushBack(harness.stored[i]);
+    }
+
+    std::vector<std::size_t> hashes;
+    std::vector<std::size_t> indices;
+    std::vector<Item> rendered;
+    for (std::size_t i = 97; i < 100; ++i) {
+        hashes.push_back(harness.stored[i].message_hash);
+        indices.push_back(i);
+        if (i != 99) {
+            rendered.push_back(harness.stored[i]);
+        }
+    }
+    harness.window.beginNewestPage(97, 100);
+    harness.window.recordRenderedBatch(hashes, indices, rendered);
+    harness.window.set_range(97, 100, 100);
+
+    CHECK(harness.window.at_newest());
+    CHECK(harness.window.messages().back().history_index == 98);
+    CHECK(!harness.window.isNewestPageRendered());
+}
+
 void coldOpenFillStopsBeforeEvictingWhenWindowFull() {
     beginTest();
     Harness harness;
@@ -1124,6 +1153,7 @@ int main() {
     coldOpenArrivalBetweenBatchesRetries();
     coldOpenRetentionAdjustsRetryTarget();
     committedInvalidMetadataKeepsNewestPageUnread();
+    unreadableNewestInitialPageIsNotRendered();
     coldOpenFillStopsBeforeEvictingWhenWindowFull();
     coldOpenFillStopsWhenBatchExceedsFreeCapacity();
     visibleIncompleteArrivalAcknowledgesAfterFill();
