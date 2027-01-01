@@ -136,6 +136,11 @@ MessageStore* message_store = nullptr;
 PropagationNodeManager* propagation_manager = nullptr;
 UI::LXMF::UIManager* ui_manager = nullptr;
 bool location_filesystem_available = false;
+
+#ifdef PYXIS_TEST_HOOKS
+static void test_sent_state_update(const RNS::Bytes& hash,
+                                   LXMF::Type::Message::State state);
+#endif
 TCPClientInterface* tcp_interface_impl = nullptr;
 Interface* tcp_interface = nullptr;
 bool tcp_interface_registered = false;
@@ -2030,6 +2035,9 @@ void setup() {
     router->register_delivered_callback([](LXMF::LXMessage& msg) {
         RNS::Bytes msg_hash = msg.hash();
         INFO("Delivery confirmed for message: " + msg_hash.toHex().substr(0, 16) + "...");
+#ifdef PYXIS_TEST_HOOKS
+        test_sent_state_update(msg_hash, LXMF::Type::Message::DELIVERED);
+#endif
         if (!message_store) return;
 
         // Transient telemetry is deliberately not stored as chat. Check for a
@@ -2051,6 +2059,9 @@ void setup() {
     router->register_failed_callback([](LXMF::LXMessage& msg) {
         RNS::Bytes msg_hash = msg.hash();
         INFO("Delivery failed for message: " + msg_hash.toHex().substr(0, 16) + "...");
+#ifdef PYXIS_TEST_HOOKS
+        test_sent_state_update(msg_hash, LXMF::Type::Message::FAILED);
+#endif
         if (!message_store) return;
 
         // Load the durable chat message first so transient telemetry failures
@@ -2237,6 +2248,14 @@ static TestSentEntry* test_sent_find(const RNS::Bytes& hash) {
         }
     }
     return nullptr;
+}
+
+static void test_sent_state_update(const RNS::Bytes& hash,
+                                   LXMF::Type::Message::State state) {
+    TestSentEntry* entry = test_sent_find(hash);
+    if (entry) {
+        entry->state = state;
+    }
 }
 
 static const size_t TEST_RX_STAGE_COUNT = 8;

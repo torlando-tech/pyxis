@@ -375,6 +375,26 @@ def test_receive_records_retain_memory_by_stage_identifier():
     assert "stage_memory=" in source
 
 
+def test_sent_state_tracks_router_delivery_outcomes():
+    source = (REPO_ROOT / "src/main.cpp").read_text()
+    delivered = source.split("router->register_delivered_callback(", 1)[1].split(
+        "router->register_failed_callback(", 1
+    )[0]
+    failed = source.split("router->register_failed_callback(", 1)[1].split(
+        "// Boot profiling complete", 1
+    )[0]
+
+    delivered_update = (
+        "test_sent_state_update(msg_hash, LXMF::Type::Message::DELIVERED);"
+    )
+    failed_update = "test_sent_state_update(msg_hash, LXMF::Type::Message::FAILED);"
+    assert delivered.index(delivered_update) < delivered.index(
+        "if (!message_store) return;"
+    )
+    assert failed.index(failed_update) < failed.index("if (!message_store) return;")
+    assert "entry->state = state;" in source
+
+
 def test_rx_record_parser_rejects_wrong_checksum_and_truncated_lines():
     body = b"echo: ok"
     wrong_crc = zlib.crc32(body) ^ 1
