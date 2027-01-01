@@ -3,6 +3,8 @@ name: Test
 on:
   push:
     branches: [main]
+    tags:
+      - 'v*'
   pull_request:
     branches: [main]
 
@@ -232,3 +234,101 @@ jobs:
           pio test -e native17 -f test_example
           pio test -e native17 -f test_collections
           pio test -e native17 -f test_interop
+
+  tdeck-test:
+    name: T-Deck test firmware and base memory budget
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+
+      - name: Build tdeck-test with dummy loopback endpoint
+        env:
+          PYXIS_TEST_TCP_HOST: 127.0.0.1
+          PYXIS_TEST_TCP_PORT: "9"
+        run: pio run -e tdeck-test --disable-auto-clean
+
+      - name: Generate tdeck-test compile database
+        env:
+          PYXIS_TEST_TCP_HOST: 127.0.0.1
+          PYXIS_TEST_TCP_PORT: "9"
+        run: pio run -e tdeck-test -t compiledb --disable-auto-clean
+
+      - name: Build current production firmware for budget comparison
+        run: pio run -e tdeck --disable-auto-clean
+
+      # Use a like-for-like known-good production build as the baseline. The
+      # base tdeck-test target has a pre-existing private-access compile error;
+      # the test target above is still compiled and checked independently.
+      - name: Resolve pre-change known-good base SHA
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base_sha="$PR_BASE_SHA"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            # A new tag has no previous tag SHA. Compare its target with the
+            # target's parent, peeling annotated tags before selecting it.
+            base_sha="$(git rev-parse "${AFTER_SHA}^{commit}^")"
+          else
+            # Compare a multi-commit push with the previous branch tip, not
+            # just its final commit's parent.
+            base_sha="$BEFORE_SHA"
+          fi
+          if [ -z "$base_sha" ] || [ "$base_sha" = "0000000000000000000000000000000000000000" ]; then
+            echo "::error::No known-good base SHA is available for this event"
+            exit 1
+          fi
+          if ! git cat-file -e "${base_sha}^{commit}"; then
+            echo "::error::Known-good base SHA $base_sha is unavailable"
+            exit 1
+          fi
+          echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ steps.base.outputs.sha }}
+          path: base
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Build base production firmware
+        working-directory: base
+        run: pio run -e tdeck --disable-auto-clean
+
+      - name: Check tdeck-test slot and effective configuration
+        run: |
+          python3 tools/check_firmware_budgets.py \
+            --environment tdeck-test \
+            --compile-commands "$PWD/compile_commands.json" \
+            --require-define PYXIS_TEST_TCP_HOST=127.0.0.1 \
+            --require-define PYXIS_TEST_TCP_PORT=9
+
+      - name: Verify base and current partition layouts match
+        run: cmp partitions.csv base/partitions.csv
+
+      - name: Reject firmware memory regressions
+        run: |
+          python3 tools/check_firmware_budgets.py \
+            --environment tdeck \
+            --base-build "$GITHUB_WORKSPACE/base/.pio/build/tdeck" \
+            --require-no-regression \
+            --report "$RUNNER_TEMP/current-budget.json"
