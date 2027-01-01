@@ -392,7 +392,9 @@ private:
     // saturating the SPI display flush, and starving the USB CDC
     // serial-handler. Now we just set the pending flag here; the main
     // loop drains it at most once every COALESCE_MS.
-    volatile bool _pending_conversation_refresh;
+    // Main-loop producers and LVGL navigation access this flag under
+    // different locking, so use an atomic rather than volatile.
+    std::atomic<bool> _pending_conversation_refresh;
     uint32_t _last_conversation_refresh_ms;
 
     HomeScreen* _home_screen;

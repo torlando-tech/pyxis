@@ -88,6 +88,44 @@ def test_incoming_message_is_committed_before_display():
     assert "An incoming message could not be saved" in body
 
 
+def test_duplicate_incoming_message_returns_before_ui_and_notification():
+    source = UI_MANAGER.read_text()
+    body = function_body(
+        source,
+        "void UIManager::on_message_received(",
+        "void UIManager::on_message_delivered(",
+    )
+
+    duplicate_check = body.index(
+        "_store.get_conversation_info(message.source_hash()).has_message(message.hash())"
+    )
+    save = body.index("if (!_store.save_message(message))")
+    duplicate_return = body.index("if (duplicate_message) return;", save)
+    ui_update = body.index("LVGL_LOCK();", duplicate_return)
+    notification = body.index("Notification::tone_play(", duplicate_return)
+
+    assert duplicate_check < save < duplicate_return < ui_update < notification
+
+
+def test_incoming_message_marks_read_only_for_complete_visible_newest_page():
+    source = UI_MANAGER.read_text()
+    body = function_body(
+        source,
+        "void UIManager::on_message_received(",
+        "void UIManager::on_message_delivered(",
+    )
+
+    # add_message() returns false when the user is browsing older history.
+    # This new arrival must not clear the unread state or suppress the sound.
+    # Duplicates return before this path, so hidden chats do not beep either.
+    # A visible row is not enough during an incomplete background fill: the
+    # complete newest-page query is a separate read-acknowledgement gate.
+    assert "rendered_immediately = _chat_screen->add_message(message, false);" in body
+    assert "if (rendered_immediately && _chat_screen->newestPageRendered() &&" in body
+    assert "ReadAcknowledgement{message.source_hash(), message.hash()}" in body
+    assert "(!viewing_this_chat || !rendered_immediately)" in body
+
+
 def test_no_message_save_result_is_silently_ignored():
     source = UI_MANAGER.read_text()
     assert "\n    _store.save_message(message);" not in source
@@ -121,6 +159,53 @@ def test_delivery_state_is_committed_before_ui_update():
         "_chat_screen->update_message_status(message.hash(), false)"
     )
 
+
+def test_hidden_delivery_failure_invalidates_same_peer_reopen():
+    source = UI_MANAGER.read_text()
+    failed = function_body(
+        source,
+        "void UIManager::on_message_failed(",
+        "void UIManager::refresh_current_screen(",
+    )
+
+    # A failure persists FAILED state without changing the conversation hash
+    # index. If the chat is hidden, only the visible-row update is skipped;
+    # invalidating the prepared conversation makes the next same-peer open
+    # reload metadata instead of taking load_conversation()'s early return.
+    hidden_branch = "} else if (_current_peer_hash == message.destination_hash()) {"
+    assert hidden_branch in failed, (
+        "a hidden failure for the cached peer must invalidate its prepared rows"
+    )
+    hidden = failed.split(hidden_branch, 1)[1]
+    assert "_chat_screen->refresh();" in hidden
+
+    chat = CHAT_SCREEN.read_text()
+    refresh = function_body(
+        chat,
+        "void ChatScreen::refresh()",
+        "void ChatScreen::tick_background_fill()",
+    )
+    assert "_prepared_peer_hash = Bytes();" in refresh
+
+    load = function_body(
+        chat,
+        "void ChatScreen::load_conversation(",
+        "void ChatScreen::prepare_conversation()",
+    )
+    assert "if (_peer_hash == peer_hash && _prepared_peer_hash == peer_hash)" in load
+
+
+def test_hidden_delivery_success_invalidates_same_peer_reopen():
+    source = UI_MANAGER.read_text()
+    delivered = function_body(
+        source,
+        "void UIManager::on_message_delivered(",
+        "void UIManager::on_message_failed(",
+    )
+
+    hidden_branch = "} else if (_current_peer_hash == message.destination_hash()) {"
+    assert hidden_branch in delivered
+    assert "_chat_screen->refresh();" in delivered.split(hidden_branch, 1)[1]
 
 def test_failed_delivery_callback_loads_durable_message_before_ui_handler():
     main = MAIN.read_text()
