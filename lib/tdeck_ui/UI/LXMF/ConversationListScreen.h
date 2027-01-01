@@ -13,6 +13,7 @@
 #include <utility>
 #include <microReticulum/Bytes.h>
 #include "LXMF/MessageStore.h"
+#include "ReadAcknowledgement.h"
 #include <microReticulum/Interface.h>
 
 // TinyGPS++ pulled in for TinyGPSCustom (the in-view-satellites parser
@@ -108,18 +109,14 @@ public:
      * lock (UIManager::update() calls it before taking the lock), the
      * same pattern as the deferred display-name write-throughs.
      */
-    void request_mark_read(const RNS::Bytes& peer_hash);
+    void request_mark_read(const ReadAcknowledgement& acknowledgement);
 
     /**
      * Commit pending mark-read requests to the store. MUST be called
-     * OUTSIDE the LVGL lock.
+     * OUTSIDE the LVGL lock. Returns true when at least one read commit was
+     * issued, allowing UIManager to schedule a conversation-list refresh.
      */
-    void flush_pending_mark_reads();
-
-    /**
-     * Remove the unread badge from a rendered conversation row.
-     */
-    void clear_unread_badge(lv_obj_t* container);
+    bool flush_pending_mark_reads();
 
     /**
      * Queue a corrupt/unreadable message for deletion. The actual
@@ -261,10 +258,10 @@ private:
     // under the lock stalls the render task on a cold-boot announce burst.
     // Drained by UIManager::update() before it takes the lock.
     std::vector<std::pair<RNS::Bytes, std::string>> _pending_name_writes;
-    // Mark-read requests deferred the same way: the LVGL click handler
-    // only queues the hash; UIManager::update() commits it (LittleFS
-    // index write) before taking the lock.
-    std::vector<RNS::Bytes> _pending_mark_reads;
+    // Mark-read requests deferred the same way: each request carries the
+    // peer and the rendered message boundary. UIManager::update() validates
+    // that boundary against the current store tail before the LittleFS write.
+    std::vector<ReadAcknowledgement> _pending_mark_reads;
     // Corrupt/unreadable messages queued for deletion (one per unreadable
     // tail walk, bounded per refresh); UIManager::update() drops them
     // before taking the lock so the index converges to the newest

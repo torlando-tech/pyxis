@@ -49,7 +49,7 @@ def test_main_and_lvgl_tasks_feed_and_yield():
     assert "persistence_elapsed_ms > 1000" in loop
     assert "Reticulum persistence stalled loopTask for %lu ms (TWDT limit is 60000 ms)" in loop
     assert "delay(5);" in loop
-    assert "esp_task_wdt_add(nullptr);" in lvgl_task
+    assert "subscribe_to_watchdog();" in lvgl_task
     assert "esp_task_wdt_reset();" in lvgl_task
     assert "vTaskDelay(pdMS_TO_TICKS(5));" in lvgl_task
 

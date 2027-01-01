@@ -81,6 +81,11 @@ jobs:
           PYXIS_PLATFORMIO_BIN: ${{ env.pythonLocation }}/bin/pio
         run: python tools/resolve_lvgl.py --root "$PWD"
 
+      - name: Run real-store chat history retention regression
+        env:
+          PYXIS_RUN_MICROLXMF_NATIVE: "1"
+        run: pytest tests/reference/test_microlxmf_chat_history_retention.py -v
+
       - name: Build NomadNet real-peer client
         run: |
           cmake -S tests/native/nomadnet_x86_flow \
