@@ -29,7 +29,7 @@ What it does:
    - Send short message from pyxis to bot via `T:SEND`.
    - Wait for bot to log RX + ECHO SENT.
    - Wait for pyxis to log RX (poll `T:RX`).
-   - Verify content matches `echo: <orig>`.
+   - Verify the bounded echo prefix/length/CRC and durable stage.
    - Send long (~1KB) message and repeat.
    - Sleep `--cadence` seconds between rounds.
 
@@ -50,6 +50,7 @@ Exits 0 on full success, 1 on failure.
 """
 import os, sys, time, threading, subprocess, argparse, queue, signal
 import datetime
+import zlib
 
 # pyserial: try the active python first, fall back to PlatformIO's
 # bundled site-packages if the user runs us through system python.
@@ -86,6 +87,248 @@ FAULT_MARKERS = (
 # T:OK count is the total since clear, while the device RX ring dumps at
 # most 32 entries. Do not wait for detail lines the device cannot emit.
 RX_DUMP_ENTRY_LIMIT = 32
+RX_PREFIX_BYTES = 32
+RX_STAGE_NAMES = frozenset({
+    "callback_entry", "received", "telemetry_only", "save_failed",
+    "saved", "rendered", "save_begin", "save_end",
+})
+_rx_request_counter = 0
+
+
+def parse_rx_header(line):
+    """Parse a count header, including the RX request/epoch generation."""
+    if not line.startswith("T:OK count="):
+        return None
+    fields = {}
+    for token in line.split()[1:]:
+        if "=" not in token:
+            return None
+        key, value = token.split("=", 1)
+        if key in fields:
+            return None
+        fields[key] = value
+    try:
+        header = {
+            "count": int(fields["count"], 10),
+            "epoch": int(fields.get("epoch", "0"), 10),
+            "request": int(fields.get("req", "0"), 10),
+            "boot_reset": int(fields.get("boot_reset", "0"), 10),
+            "boot_step": int(fields.get("boot_step", "0"), 10),
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    if header["count"] < 0 or header["epoch"] < 0 or header["request"] < 0:
+        return None
+    return header
+
+
+def _rx_fields(text):
+    fields = {}
+    for token in text.split():
+        if "=" not in token:
+            return None
+        key, value = token.split("=", 1)
+        if key in fields:
+            return None
+        fields[key] = value
+    return fields
+
+
+def _parse_stage_memory(value):
+    if value == "none":
+        return {}
+    samples = {}
+    names = (
+        "ram_free", "ram_largest", "psram_free", "psram_largest",
+        "stack_bytes", "lvgl_stack_bytes",
+    )
+    for item in value.split(";"):
+        stage, separator, raw_values = item.partition(":")
+        if not separator or stage not in RX_STAGE_NAMES or stage in samples:
+            return None
+        values = raw_values.split(",")
+        if len(values) != len(names):
+            return None
+        try:
+            numbers = [int(number, 10) for number in values]
+        except ValueError:
+            return None
+        if any(number < 0 for number in numbers):
+            return None
+        samples[stage] = dict(zip(names, numbers))
+    return samples
+
+
+def parse_rx_record(line):
+    """Return a validated RX record, or None for malformed/stale data.
+
+    New records carry a request, epoch, sequence, full-body length/CRC32 and
+    at most 32 bytes of hex prefix.  A short printable body is also emitted
+    as ``content=`` for compatibility with existing echo consumers.  The
+    full-body CRC can be checked when that short body (or its complete prefix)
+    is present; long records are checked against an expected CRC by the probe.
+    Legacy ``T:RXMSG src=... content=...`` lines remain readable.
+    """
+    if not line.startswith("T:RXMSG "):
+        return None
+    tail = line[len("T:RXMSG "):]
+    content = None
+    if " req=" in tail:
+        head, metadata = tail.rsplit(" req=", 1)
+        metadata = "req=" + metadata
+        if " content=" in head:
+            source, content = head.split(" content=", 1)
+            metadata = source + " " + metadata
+        else:
+            metadata = head + " " + metadata
+    elif " content=" in tail:
+        metadata, content = tail.split(" content=", 1)
+    else:
+        metadata = tail
+    fields = _rx_fields(metadata)
+    if fields is None or "src" not in fields:
+        return None
+
+    if "epoch" not in fields:
+        if content is None or set(fields) != {"src"}:
+            return None
+        raw = content.encode("utf-8")
+        return {
+            "legacy": True, "raw": line, "src": fields["src"],
+            "content": content, "prefix": raw[:RX_PREFIX_BYTES],
+            "byte_length": len(raw), "crc32": None, "request": 0,
+            "epoch": 0, "sequence": 0, "stages": frozenset(),
+            "truncated": False, "stage_memory": {},
+        }
+
+    required = {
+        "src", "req", "epoch", "seq", "bytes", "crc", "prefix",
+        "truncated", "stages", "callback_ms", "save_ms", "ui_ms",
+        "ram_free", "ram_largest", "psram_free", "psram_largest",
+        "stack_bytes", "lvgl_stack_bytes", "loop",
+    }
+    if not required.issubset(fields):
+        return None
+    numeric = {
+        "req": "request", "epoch": "epoch", "seq": "sequence",
+        "bytes": "byte_length", "callback_ms": "callback_ms",
+        "save_ms": "save_ms", "ui_ms": "ui_ms", "ram_free": "ram_free",
+        "ram_largest": "ram_largest", "psram_free": "psram_free",
+        "psram_largest": "psram_largest", "stack_bytes": "stack_bytes",
+        "lvgl_stack_bytes": "lvgl_stack_bytes", "loop": "loop_step",
+    }
+    record = {"legacy": False, "raw": line, "src": fields["src"],
+              "content": content}
+    try:
+        for key, output in numeric.items():
+            record[output] = int(fields[key], 10)
+        if len(fields["crc"]) != 8:
+            return None
+        record["crc32"] = int(fields["crc"], 16)
+        record["truncated"] = int(fields["truncated"], 10)
+        prefix_hex = fields["prefix"]
+        if len(prefix_hex) % 2:
+            return None
+        prefix = bytes.fromhex(prefix_hex)
+    except (TypeError, ValueError):
+        return None
+    if any(record[key] < 0 for key in numeric.values()):
+        return None
+    if record["truncated"] not in (0, 1):
+        return None
+    record["truncated"] = bool(record["truncated"])
+    if len(prefix) > RX_PREFIX_BYTES:
+        return None
+    expected_prefix_bytes = min(record["byte_length"], RX_PREFIX_BYTES)
+    if len(prefix) != expected_prefix_bytes:
+        return None
+    if record["truncated"] != (record["byte_length"] > RX_PREFIX_BYTES):
+        return None
+    stage_names = fields["stages"].split(",") if fields["stages"] else []
+    if len(stage_names) != len(set(stage_names)) or any(
+            name not in RX_STAGE_NAMES for name in stage_names):
+        return None
+    record["stages"] = frozenset(stage_names)
+    record["stage_memory"] = _parse_stage_memory(fields.get("stage_memory", "none"))
+    if record["stage_memory"] is None:
+        return None
+    record["prefix"] = prefix
+    record["prefix_hex"] = prefix_hex
+
+    if content is not None:
+        try:
+            raw_content = content.encode("ascii")
+        except UnicodeEncodeError:
+            return None
+        if (record["truncated"] or raw_content != prefix or
+                len(raw_content) != record["byte_length"]):
+            return None
+    elif record["byte_length"] <= RX_PREFIX_BYTES:
+        raw_content = prefix
+    else:
+        raw_content = None
+    if raw_content is not None and (zlib.crc32(raw_content) & 0xffffffff) != record["crc32"]:
+        return None
+    return record
+
+
+def rx_record_durable(record):
+    """Only a successful save is durable; receipt/render alone are not."""
+    if record is None or record.get("legacy"):
+        return False
+    stages = record["stages"]
+    return ("saved" in stages and "save_failed" not in stages
+            and "telemetry_only" not in stages)
+
+
+def rx_record_matches(record, expected_substring=None, *, expected_length=None,
+                      expected_crc32=None, expected_prefix=None):
+    if record is None:
+        return False
+    if expected_length is not None and record["byte_length"] != expected_length:
+        return False
+    if expected_crc32 is not None:
+        if record["crc32"] is None or record["crc32"] != expected_crc32:
+            return False
+    if expected_prefix is not None:
+        if isinstance(expected_prefix, str):
+            expected_prefix = expected_prefix.encode("utf-8")
+        if record["prefix"] != expected_prefix[:RX_PREFIX_BYTES]:
+            return False
+    if expected_substring is not None:
+        if record["content"] is not None:
+            text = record["content"]
+        else:
+            text = record["prefix"].decode("utf-8", errors="replace")
+        if expected_substring not in text and expected_substring not in record["raw"]:
+            return False
+    return True
+
+
+def parse_loop_record(line):
+    """Parse a bounded loop-dispatch sample without retaining any payload."""
+    if not line.startswith("T:LOOP "):
+        return None
+    fields = _rx_fields(line[len("T:LOOP "):])
+    if fields is None:
+        return None
+    required = {"req", "epoch", "seq", "step", "elapsed_ms", "ram_free",
+                "ram_largest", "psram_free", "psram_largest", "stack_bytes",
+                "lvgl_stack_bytes"}
+    if not required.issubset(fields):
+        return None
+    names = {"req": "request", "epoch": "epoch", "seq": "sequence",
+             "step": "loop_step", "elapsed_ms": "elapsed_ms",
+             "ram_free": "ram_free", "ram_largest": "ram_largest",
+             "psram_free": "psram_free", "psram_largest": "psram_largest",
+             "stack_bytes": "stack_bytes", "lvgl_stack_bytes": "lvgl_stack_bytes"}
+    try:
+        record = {output: int(fields[key], 10) for key, output in names.items()}
+    except (TypeError, ValueError):
+        return None
+    if any(value < 0 for value in record.values()):
+        return None
+    return record
 
 
 def is_fault_line(text):
@@ -215,7 +458,9 @@ class TDeck:
         portion left intact for inspection), or None on timeout.
         """
         log("HARNESS-TX", cmd)
-        # Drain any stale T: responses queued up from earlier
+        # A previous command may have left terminal or multi-line responses
+        # queued.  They belong to that request, not to this one.
+        self.drain_lines()
         deadline = time.time() + response_timeout
         # Send
         self.ser.write((cmd + "\n").encode("utf-8"))
@@ -383,33 +628,55 @@ def observe_faults(t, duration):
         time.sleep(min(0.1, remaining))
 
 
-def poll_tdeck_rx(t, expected_substring, timeout=60):
-    """Poll T:RX until a received message contains expected_substring."""
+def poll_tdeck_rx(t, expected_substring, timeout=60, *, expected_length=None,
+                  expected_crc32=None, expected_prefix=None):
+    """Poll a request-tagged RX dump and return a validated matching line.
+
+    Request IDs reject late replies from earlier polls.  Epoch and sequence
+    checks reject records from before ``T:RXCLR`` or after ring wrap.  New
+    records must have reached the durable ``saved`` stage; a receipt followed
+    by ``save_failed`` is never a successful round trip.
+    """
+    global _rx_request_counter
     deadline = time.time() + timeout
+
+    def matching_header(line):
+        if line.startswith("T:ERR"):
+            return True
+        header = parse_rx_header(line)
+        if header is None:
+            return False
+        # Accept the old untagged protocol only for old firmware/legacy lines.
+        return (header["request"] == request or
+                (header["request"] == 0 and header["epoch"] == 0))
+
     while time.time() < deadline:
-        # T:RX returns multiple lines; we have to read more than one
-        log("HARNESS-TX", "T:RX")
-        t.ser.write(b"T:RX\n")
+        # Every unsuccessful dump gets a fresh request ID. A delayed reply from
+        # an earlier attempt must not satisfy this attempt's tagged-header check.
+        _rx_request_counter += 1
+        request = _rx_request_counter
+        t.drain_lines()
+        log("HARNESS-TX", f"T:RX {request}")
+        t.ser.write(f"T:RX {request}\n".encode("ascii"))
         t.ser.flush()
-        # Collect T:OK count=N and at most the ring's emitted entries.
         remaining = deadline - time.time()
         if remaining <= 0:
             break
-        ok_line = t.wait_for_line(
-            lambda L: L.startswith("T:OK count=") or L.startswith("T:ERR"),
-            timeout=min(5.0, remaining),
-        )
+        ok_line = t.wait_for_line(matching_header, timeout=min(5.0, remaining))
         if not ok_line:
             remaining = deadline - time.time()
             if remaining > 0:
                 time.sleep(min(2.0, remaining))
             continue
-        try:
-            count = int(ok_line.split("=", 1)[1])
-        except Exception:
-            count = 0
-        rx_msgs = []
-        for _ in range(min(count, RX_DUMP_ENTRY_LIMIT)):
+        if ok_line.startswith("T:ERR"):
+            return None
+        header = parse_rx_header(ok_line)
+        if header is None:
+            continue
+        tagged = header["request"] != 0 or header["epoch"] != 0
+        records_seen = 0
+        expected_records = min(header["count"], RX_DUMP_ENTRY_LIMIT)
+        while records_seen < expected_records and time.time() < deadline:
             remaining = deadline - time.time()
             if remaining <= 0:
                 break
@@ -419,15 +686,79 @@ def poll_tdeck_rx(t, expected_substring, timeout=60):
             )
             if not line:
                 break
-            rx_msgs.append(line)
-        for line in rx_msgs:
-            if expected_substring in line:
+            record = parse_rx_record(line)
+            if record is None:
+                continue
+            if tagged:
+                if record["legacy"]:
+                    continue
+                if (record["request"] != header["request"] or
+                        record["epoch"] != header["epoch"]):
+                    continue
+            # Only records for this request/epoch consume the dump budget.
+            # A late record must not hide a valid record behind it.
+            records_seen += 1
+            if tagged and not rx_record_durable(record):
+                continue
+            if rx_record_matches(
+                    record, expected_substring, expected_length=expected_length,
+                    expected_crc32=expected_crc32, expected_prefix=expected_prefix):
                 log("HARNESS", f"Pyxis RX confirmed: {line}")
                 return line
         remaining = deadline - time.time()
         if remaining > 0:
             time.sleep(min(2.0, remaining))
     return None
+
+
+def poll_tdeck_loop(t, timeout=10):
+    """Return validated loop-dispatch samples for one request generation."""
+    global _rx_request_counter
+    _rx_request_counter += 1
+    request = _rx_request_counter
+    deadline = time.time() + timeout
+    t.drain_lines()
+    log("HARNESS-TX", f"T:LOOP {request}")
+    t.ser.write(f"T:LOOP {request}\n".encode("ascii"))
+    t.ser.flush()
+
+    def matching_header(line):
+        if line.startswith("T:ERR"):
+            return True
+        header = parse_rx_header(line)
+        return header is not None and header["request"] == request
+
+    while time.time() < deadline:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        ok_line = t.wait_for_line(matching_header, timeout=min(5.0, remaining))
+        if not ok_line:
+            continue
+        if ok_line.startswith("T:ERR"):
+            return []
+        header = parse_rx_header(ok_line)
+        if header is None or header["count"] == 0:
+            return []
+        records = []
+        expected_records = min(header["count"], RX_DUMP_ENTRY_LIMIT)
+        while len(records) < expected_records and time.time() < deadline:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            line = t.wait_for_line(
+                lambda L: L.startswith("T:LOOP "),
+                timeout=min(2.0, remaining),
+            )
+            if not line:
+                break
+            record = parse_loop_record(line)
+            if (record is not None and record["request"] == request
+                    and record["epoch"] == header["epoch"]):
+                records.append(record)
+        if records:
+            return records
+    return []
 
 
 def main():
@@ -538,13 +869,12 @@ def main():
 
     # 4. bz2-on-receive probe — the graft's riskiest new code. Send a short
     #    "BZ2PROBE" trigger (fits the USB-CDC single-line limit); the echo bot
-    #    replies with a ~1.5KB highly-compressible payload. python LXMF sends
-    #    that as a bz2-COMPRESSED Resource (auto_compress — microLXMF announces
-    #    compression-capable). pyxis must bz2_decompress it in
-    #    Resource::assemble() and surface the full body via T:RX. Unpatched
-    #    upstream marks a compressed inbound resource CORRUPT and tears down
-    #    the link, so a clean decompressed receive here proves the graft's
-    #    decompress-on-receive port works on real hardware.
+    #    replies with a ~1.5KB highly-compressible payload.  The device retains
+    #    only a bounded prefix, full byte length and CRC32, so verify those
+    #    values instead of expecting the old full-payload T:RX line.
+    bz2_body = "BZ2OK:" + ("ABCDABCDABCDABCD" * 96)
+    bz2_bytes = bz2_body.encode("ascii")
+    bz2_crc = zlib.crc32(bz2_bytes) & 0xffffffff
     log("HARNESS", "=== bz2-on-receive probe ===")
     with open(ECHOBOT_LOG) as f:
         probe_marker = f.read()[-256:]
@@ -559,15 +889,58 @@ def main():
             log("HARNESS", "FAIL [bz2-probe]: bot never received BZ2PROBE trigger")
             fails += 1
         else:
-            rx = poll_tdeck_rx(t, "BZ2OK:", timeout=90)
-            if rx and len(rx) > 800:
-                log("HARNESS", f"PASS [bz2-probe]: pyxis received + decompressed "
-                               f"compressed Resource ({len(rx)}-char T:RXMSG line)")
+            compression_line = echobot_log_after(
+                probe_marker,
+                lambda L: "Echo resource compression=" in L,
+                timeout=20,
+            )
+            compression_skipped = compression_line is None
+            compression_ok = not compression_skipped
+            if compression_skipped:
+                log("HARNESS", "SKIP [bz2-probe]: peer compression mode unavailable")
+            elif "compression=bz2" not in compression_line:
+                compression_ok = False
+                log("HARNESS", f"FAIL [bz2-probe]: expected peer bz2 compression, got {compression_line}")
+            else:
+                log("HARNESS", f"PASS [bz2-probe]: {compression_line}")
+
+            rx = poll_tdeck_rx(
+                t, "BZ2OK:", timeout=90, expected_length=len(bz2_bytes),
+                expected_crc32=bz2_crc, expected_prefix=bz2_bytes[:RX_PREFIX_BYTES],
+            )
+            record = parse_rx_record(rx) if rx else None
+            record_valid = (record is not None and not record["legacy"]
+                            and rx_record_durable(record))
+            if compression_skipped:
+                if record_valid:
+                    log("HARNESS", "SKIP [bz2-probe]: bounded record validated; "
+                                   "compression mode unavailable")
+                else:
+                    log("HARNESS", f"FAIL [bz2-probe]: no valid durable bounded record "
+                                   f"(got {rx!r}) — check decompression/persistence")
+                    fails += 1
+            elif not compression_ok:
+                fails += 1
+            elif record_valid:
+                log("HARNESS", f"PASS [bz2-probe]: bounded decompressed record "
+                               f"bytes={record['byte_length']} "
+                               f"crc32={record['crc32']:08x} "
+                               f"prefix_bytes={len(record['prefix'])}")
                 successes += 1
             else:
-                log("HARNESS", f"FAIL [bz2-probe]: no decompressed payload surfaced "
-                               f"(got {rx!r}) — check for link teardown / CORRUPT")
+                log("HARNESS", f"FAIL [bz2-probe]: no valid durable bounded record "
+                               f"(got {rx!r}) — check decompression/persistence")
                 fails += 1
+            loop_records = poll_tdeck_loop(t, timeout=10)
+            if not loop_records:
+                log("HARNESS", "FAIL [stage-metrics]: no loop dispatch records")
+                fails += 1
+            else:
+                latest = loop_records[-1]
+                log("HARNESS", f"PASS [stage-metrics]: loop={latest['loop_step']} "
+                               f"elapsed_ms={latest['elapsed_ms']} "
+                               f"stack_bytes={latest['stack_bytes']} "
+                               f"lvgl_stack_bytes={latest['lvgl_stack_bytes']}")
         t.send_command("T:RXCLR", response_timeout=5)
     else:
         log("HARNESS", f"FAIL [bz2-probe]: T:SEND BZ2PROBE returned {probe_resp!r}")
@@ -622,6 +995,8 @@ def main():
         round_n += 1
         for label, send_cmd, content in payloads:
             log("HARNESS", f"=== Round {round_n} / {label} ===")
+            expected_echo = ("echo: " + content).encode("ascii")
+            expected_echo_crc = zlib.crc32(expected_echo) & 0xffffffff
             # Mark current echobot log so we only look at lines after this point
             with open(ECHOBOT_LOG) as f:
                 marker_text = f.read()
@@ -706,13 +1081,23 @@ def main():
                             break
                         time.sleep(2)
                     # Quick peek for the echo before kicking another sync
-                    quick_match = poll_tdeck_rx(t, "echo:", timeout=5)
+                    quick_match = poll_tdeck_rx(
+                        t, "echo:", timeout=5,
+                        expected_length=len(expected_echo),
+                        expected_crc32=expected_echo_crc,
+                        expected_prefix=expected_echo[:RX_PREFIX_BYTES],
+                    )
                     if quick_match:
                         break
 
             # Wait for pyxis to RX the echo
             rx_timeout = 60 if send_cmd != "T:SENDPROP" else 30
-            rx_match = poll_tdeck_rx(t, "echo:", timeout=rx_timeout)
+            rx_match = poll_tdeck_rx(
+                t, "echo:", timeout=rx_timeout,
+                expected_length=len(expected_echo),
+                expected_crc32=expected_echo_crc,
+                expected_prefix=expected_echo[:RX_PREFIX_BYTES],
+            )
             if not rx_match:
                 log("HARNESS", f"FAIL [{label}]: pyxis never received echo")
                 fails += 1

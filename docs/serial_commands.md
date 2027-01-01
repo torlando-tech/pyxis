@@ -11,9 +11,9 @@ non-`T:` lines while reading replies.
 - **Reply:** every command emits exactly one of:
   - `T:OK [<payload>]` — success
   - `T:ERR <reason>` — failure
-- A few commands stream multiple lines (e.g. `T:PATHS`, `T:RX`, `T:SCREENSHOT`).
-  Each emits `T:OK` first with a count, then per-item lines, then nothing more
-  until the next request.
+- A few commands stream multiple lines (e.g. `T:PATHS`, `T:RX`, `T:LOOP`,
+  `T:SCREENSHOT`). Each emits `T:OK` first with a count, then per-item lines,
+  then nothing more until the next request.
 - Hex args are unprefixed (`abcdef…`) and accepted at full length unless
   otherwise noted (most are 16 bytes / 32 hex chars for LXMF destination hashes).
 
@@ -43,8 +43,42 @@ or `<X>` is misspelled.
 | `T:SEND` | `<hex_dest> <text>` | `T:OK <hash>` | Send LXMF message via DIRECT (link). Reply is the message hash. |
 | `T:SENDOPP` | `<hex_dest> <text>` | `T:OK <hash>` | Same but OPPORTUNISTIC (single packet). |
 | `T:STATE` | `<msg_hash>` | `T:OK <state>` | Outbound message state: `OUTBOUND` / `SENDING` / `SENT` / `DELIVERED` / `FAILED`. |
-| `T:RX` | — | `T:OK count=N` then `T:RX <from_hash> <text>` per message | Drain the test-side inbox of received messages (see also `test_rx_count`). |
-| `T:RXCLR` | — | `T:OK cleared` | Reset the test-side inbox counters. |
+| `T:RX` | `[request_id]` | `T:OK count=N epoch=E req=R boot_reset=B boot_step=S` then bounded `T:RXMSG` records | Dump received-message metadata, oldest retained entry first. The optional request ID rejects late replies. |
+| `T:RXCLR` | — | `T:OK cleared` | Clear RX and loop rings and advance the epoch; stale records from the old epoch are ignored. |
+| `T:LOOP` | `[request_id]` | `T:OK count=N epoch=E req=R boot_reset=B boot_step=S` then `T:LOOP` records | Dump bounded loop-dispatch timing and memory/stack samples; no message bodies are included. |
+
+#### Bounded receive and stage records
+
+`T:RXMSG` contains `src`, `req`, `epoch`, `seq`, `bytes`, `crc`, `prefix`,
+`truncated`, `stages`, timing fields, and memory/stack fields. `bytes` is the
+full content length and `crc` is its IEEE CRC32. `prefix` is at most 32 bytes
+encoded as hex; `truncated=1` means the body was longer than that prefix. A
+short, printable body is also emitted as `content=` for existing short-echo
+consumers. Records live only in RAM; receiving a packet does not write flash
+or log its full body.
+
+The stage mask distinguishes `callback_entry`, `received`, `telemetry_only`,
+`save_failed`, `saved`, `rendered`, `save_begin`, and `save_end`. `saved` is
+the durable-success stage; a record with `save_failed` is never durable even
+if it also has `received`. `telemetry_only` returns before persistence or UI
+rendering. `rendered` is recorded only for an immediate visible-chat update;
+a deferred conversation-list refresh is not reported as rendered.
+`callback_ms` is the receive-callback entry-to-exit duration, including its
+persistence and UI work; `save_ms` and `ui_ms` are elapsed milliseconds for
+their respective stages.
+`ram_free`/`ram_largest` and `psram_free`/`psram_largest` are bytes;
+`stack_bytes` and `lvgl_stack_bytes` are raw ESP-IDF stack high-water-mark
+bytes (not scaled words). `stage_memory` retains a bounded sample for each
+observed stage as `stage:ram_free,ram_largest,psram_free,psram_largest,stack_bytes,lvgl_stack_bytes`,
+separated by semicolons; the unqualified memory fields remain the latest
+sample for compatibility. `loop` reuses the main-loop step number, and the
+header carries the boot reset reason and last boot breadcrumb step for panic
+correlation. `T:LOOP` records additionally carry `elapsed_ms` for dispatch.
+
+The host harness captures raw serial output externally. When hardware is
+available, use the matching ELF to decode panic frames; a missing UI callback
+should be investigated using the transport-boundary `T:LOOP` samples before
+adding more receive-path logging.
 
 ### Propagation (offline-tolerant delivery)
 

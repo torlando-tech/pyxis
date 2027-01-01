@@ -1860,6 +1860,15 @@ void UIManager::apply_outbound_result(const OutboundCommit& commit) {
 }
 
 void UIManager::on_message_received(::LXMF::LXMessage& message) {
+#ifdef PYXIS_TEST_HOOKS
+    // Record callback entry before signature filtering so a missing callback
+    // or an early drop is distinguishable from a durable receive.
+    const uint32_t test_rx_sequence = pyxis_test_hook_begin_rx(message);
+    struct TestCallbackEnd {
+        uint32_t sequence;
+        ~TestCallbackEnd() { pyxis_test_hook_end_rx(sequence); }
+    } test_callback_end{test_rx_sequence};
+#endif
     // Don't take LVGL_LOCK across the LittleFS write — under sustained
     // LXMF receive load (eg propagation soak), LittleFS compaction can
     // stall the save for several seconds. While the lock was held the
@@ -1976,6 +1985,10 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         }
         if (!location_decision.persist) {
             INFO("  Location telemetry processed without chat persistence");
+#ifdef PYXIS_TEST_HOOKS
+            pyxis_test_hook_record_stage(test_rx_sequence,
+                                         PYXIS_TEST_STAGE_TELEMETRY_ONLY, 0);
+#endif
             return;
         }
     }
@@ -1989,16 +2002,35 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Save to store — no LVGL lock; LittleFS GC is allowed to take its
     // time without freezing the UI thread. Do not present an in-memory-only
     // message as durable conversation history.
+#ifdef PYXIS_TEST_HOOKS
+    const uint32_t test_save_started_ms = millis();
+    pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_SAVE_BEGIN, 0);
+#endif
     if (!_store.save_message(message)) {
+#ifdef PYXIS_TEST_HOOKS
+        pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_SAVE_END,
+                                     millis() - test_save_started_ms);
+        pyxis_test_hook_record_stage(test_rx_sequence,
+                                     PYXIS_TEST_STAGE_SAVE_FAILED, 0);
+#endif
         ERROR("Incoming message persistence failed; message not added to history");
         LVGL_LOCK();
         show_storage_error("An incoming message could not be saved. Check device storage.");
         return;
     }
+#ifdef PYXIS_TEST_HOOKS
+    pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_SAVE_END,
+                                 millis() - test_save_started_ms);
+    pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_SAVED, 0);
+#endif
 
     if (duplicate_message) return;
 
     // Take the LVGL lock now for the UI-touching code below.
+#ifdef PYXIS_TEST_HOOKS
+    const uint32_t test_ui_started_ms = millis();
+    bool test_rendered = false;
+#endif
     LVGL_LOCK();
 
     // Update UI if we're viewing this conversation
@@ -2010,7 +2042,12 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         // deferred, and duplicate arrivals leave the unread state intact. The
         // index commit is deferred to UIManager::update() like the click-path
         // badge clear.
+#ifdef PYXIS_TEST_HOOKS
+        test_rendered = _chat_screen->add_message(message, false);
+        rendered_immediately = test_rendered;
+#else
         rendered_immediately = _chat_screen->add_message(message, false);
+#endif
         if (rendered_immediately && _chat_screen->newestPageRendered() &&
             _conversation_list_screen) {
             _conversation_list_screen->request_mark_read(
@@ -2036,6 +2073,14 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     _pending_conversation_refresh = true;
 
     INFO("  Message processed");
+#ifdef PYXIS_TEST_HOOKS
+    // A deferred conversation-list refresh is not a render. Leave the stage
+    // unset rather than reporting work that has only been queued.
+    if (test_rendered) {
+        pyxis_test_hook_record_stage(test_rx_sequence, PYXIS_TEST_STAGE_RENDERED,
+                                     millis() - test_ui_started_ms);
+    }
+#endif
 }
 
 void UIManager::on_message_delivered(::LXMF::LXMessage& message) {

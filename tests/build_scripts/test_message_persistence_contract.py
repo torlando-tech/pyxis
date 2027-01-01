@@ -88,6 +88,16 @@ def test_incoming_message_is_committed_before_display():
     assert "An incoming message could not be saved" in body
 
 
+def test_incoming_render_stage_uses_actual_row_render_result():
+    source = UI_MANAGER.read_text()
+    body = function_body(
+        source,
+        "void UIManager::on_message_received(",
+        "void UIManager::on_message_delivered(",
+    )
+    assert "test_rendered = _chat_screen->add_message(message, false);" in body
+
+
 def test_duplicate_incoming_message_returns_before_ui_and_notification():
     source = UI_MANAGER.read_text()
     body = function_body(
