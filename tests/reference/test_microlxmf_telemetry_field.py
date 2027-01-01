@@ -32,18 +32,30 @@ def test_pinned_microlxmf_telemetry_field_roundtrip(tmp_path):
     assert actual == expected
 
     build = tmp_path / "build"
+    configure_cmd = [
+        "cmake",
+        "-S",
+        str(ROOT / "tests" / "microlxmf"),
+        "-B",
+        str(build),
+        f"-DMICROLXMF_BRIDGE_DIR={bridge}",
+        f"-DMICROLXMF_SRC={source}",
+        f"-DPYXIS_ROOT={ROOT}",
+        "-DCMAKE_BUILD_TYPE=Debug",
+    ]
+    microreticulum = os.environ.get("PYXIS_MICRORETICULUM_SRC")
+    if microreticulum:
+        configure_cmd.extend(
+            [
+                "-DFETCHCONTENT_SOURCE_DIR_MICRORETICULUM="
+                f"{Path(microreticulum).resolve()}",
+                "-DRNS_BUILD_TESTS=OFF",
+                "-DRNS_BUILD_EXAMPLES=OFF",
+                "-DRNS_BUILD_INTEROP=OFF",
+            ]
+        )
     configure = subprocess.run(
-        [
-            "cmake",
-            "-S",
-            str(ROOT / "tests" / "microlxmf"),
-            "-B",
-            str(build),
-            f"-DMICROLXMF_BRIDGE_DIR={bridge}",
-            f"-DMICROLXMF_SRC={source}",
-            f"-DPYXIS_ROOT={ROOT}",
-            "-DCMAKE_BUILD_TYPE=Debug",
-        ],
+        configure_cmd,
         capture_output=True,
         text=True,
         timeout=300,

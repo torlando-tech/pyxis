@@ -8,7 +8,7 @@ on:
 
 jobs:
   pyxis-pytest:
-    name: Pyxis pytest suite (build_scripts + native)
+    name: Pyxis pytest suite (Linux)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -41,7 +41,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libbz2-dev
-          pip install pytest platformio rns==1.5.4 nomadnet==1.4.3
+          pip install pytest platformio pyyaml rns==1.5.4 nomadnet==1.4.3
+
+      - name: Verify required host tools
+        run: |
+          for tool in cmake cc c++ git node; do
+            command -v "$tool" >/dev/null || {
+              echo "Required host tool is missing: $tool" >&2
+              exit 1
+            }
+          done
+          if ! command -v clang++ >/dev/null && ! command -v g++ >/dev/null; then
+            echo "Required host tool is missing: clang++ or g++" >&2
+            exit 1
+          fi
 
       - name: Resolve and attest pinned LVGL dependency
         env:
@@ -67,6 +80,104 @@ jobs:
           PYXIS_NOMADNET_RNS_PYTHON: ${{ env.pythonLocation }}/bin/python
           PYXIS_NOMADNET_REFERENCE_SOURCE: ${{ env.pythonLocation }}/lib/python3.11/site-packages
         run: pytest tests/build_scripts tests/native -v
+
+      # The external Sideband comparison is deliberately not selected here.
+      # Its test skips unless SIDEBAND_SRC points at an authoritative checkout;
+      # the offline fixture matrix above is the required Linux coverage.
+      - name: Run tool and offline Sideband protocol-matrix tests
+        run: |
+          set -o pipefail
+          python3 -m pytest -q -rs tests/tools \
+            tests/reference/test_sideband_location_vectors.py::test_fixture_has_required_protocol_matrix_and_schema \
+            2>&1 | tee linux-discovery-pytest.log
+          if grep -q 'SKIPPED' linux-discovery-pytest.log; then
+            echo "Linux discovery tests skipped unexpectedly" >&2
+            exit 1
+          fi
+
+  microlxmf-native:
+    name: microLXMF native telemetry bridge (pinned source)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Checkout pinned microReticulum reference
+        uses: actions/checkout@v4
+        with:
+          repository: torlando-tech/microReticulum
+          ref: 9dd3fa664792d23d6941985edc70aea05b77dcbc
+          path: .ci/microReticulum
+
+      - name: Checkout pinned microLXMF reference
+        uses: actions/checkout@v4
+        with:
+          repository: torlando-tech/microLXMF
+          ref: 82d2e54d721d9e4ce3ffc0049d9996aa5632390a
+          path: .ci/microLXMF
+
+      - name: Verify pinned source and bridge prerequisites
+        env:
+          PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
+        run: |
+          expected="$(python3 -c 'import re; print(re.search(r"https://github\.com/torlando-tech/microLXMF\.git#([0-9a-f]{40})", open("platformio.ini").read()).group(1))')"
+          actual="$(git -C "$PYXIS_MICROLXMF_SRC" rev-parse HEAD)"
+          if [ "$actual" != "$expected" ]; then
+            echo "microLXMF checkout $actual does not match platformio.ini pin $expected" >&2
+            exit 1
+          fi
+          expected_mr="$(python3 -c 'import re; print(re.search(r"https://github\.com/torlando-tech/microReticulum\.git#([0-9a-f]{40})", open("platformio.ini").read()).group(1))')"
+          actual_mr="$(git -C "$PYXIS_MICRORETICULUM_SRC" rev-parse HEAD)"
+          if [ "$actual_mr" != "$expected_mr" ]; then
+            echo "microReticulum checkout $actual_mr does not match platformio.ini pin $expected_mr" >&2
+            exit 1
+          fi
+          test -f "$PYXIS_MICRORETICULUM_SRC/src/microReticulum/Utilities/Memory.h"
+          test -f "$PYXIS_MICROLXMF_SRC/conformance-bridge/CMakeLists.txt"
+          test -f "$PYXIS_MICROLXMF_SRC/src/LXMF/LXMessage.cpp"
+          for tool in cc c++ cmake git; do
+            command -v "$tool" >/dev/null || {
+              echo "Required microLXMF bridge tool is missing: $tool" >&2
+              exit 1
+            }
+          done
+
+      - name: Install test dependencies
+        run: python3 -m pip install pytest
+
+      - name: Run pinned microLXMF native test
+        env:
+          PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
+        run: |
+          set -o pipefail
+          PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q -rs tests/reference/test_microlxmf_telemetry_field.py \
+            2>&1 | tee microlxmf-native-pytest.log
+          if grep -q 'SKIPPED' microlxmf-native-pytest.log; then
+            echo "microLXMF native test skipped unexpectedly" >&2
+            exit 1
+          fi
+
+      - name: Run pinned microLXMF receive test
+        env:
+          PYXIS_MICROLXMF_SRC: ${{ github.workspace }}/.ci/microLXMF
+          PYXIS_MICRORETICULUM_SRC: ${{ github.workspace }}/.ci/microReticulum
+        run: |
+          set -o pipefail
+          PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q -rs tests/reference/test_microlxmf_receive.py \
+            2>&1 | tee microlxmf-receive-pytest.log
+          if grep -q 'SKIPPED' microlxmf-receive-pytest.log; then
+            echo "microLXMF receive test skipped unexpectedly" >&2
+            exit 1
+          fi
 
   microreticulum-native:
     name: microReticulum native unit tests (PlatformIO native17)
@@ -104,9 +215,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libbz2-dev
 
-      # Run only suites that build cleanly under native17 in the fork.
-      # Erroring suites (test_ble, test_tdeck, test_lxmf, test_ratchets, etc.)
-      # are tracked separately — see pyxis MEMORY.md.
+      # Keep the validated clean-list explicit while the remaining suites are
+      # integrated; tests/README.md is the guide integration point for the
+      # CI discovery inventory.
       - name: Run native17 tests
         working-directory: deps/microReticulum
         run: |
