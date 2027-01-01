@@ -8,13 +8,13 @@
 #include <Arduino.h>
 #include <lvgl.h>
 #include <vector>
-#include <deque>
-#include <map>
 #include <functional>
 #include <atomic>
 #include <microReticulum/Bytes.h>
 #include "LXMF/LXMessage.h"
 #include "LXMF/MessageStore.h"
+#include "ChatWindow.h"
+#include "ReadAcknowledgement.h"
 
 namespace UI {
 namespace LXMF {
@@ -50,6 +50,7 @@ public:
      */
     struct MessageItem {
         RNS::Bytes message_hash;
+        size_t history_index;  // Position in _all_message_hashes, including gaps.
         String content;  // Bounded preview; full text remains in MessageStore.
         char timestamp_str[16];  // "12:34 PM" format - fixed buffer to avoid fragmentation
         bool outgoing;      // true if sent by us
@@ -64,6 +65,7 @@ public:
     using SendMessageCallback = std::function<bool(const String& content)>;
     using CallCallback = std::function<void()>;
     using LocationCallback = std::function<void()>;
+    using MarkReadCallback = std::function<void(const ReadAcknowledgement&)>;
 
     /**
      * Create chat screen
@@ -102,8 +104,14 @@ public:
      * Add a new message to the chat
      * @param message LXMF message to add
      * @param outgoing true if message is outgoing
+     * @return true when a row was rendered immediately at the visible
+     *         newest/bottom position; false for a duplicate arrival, an
+     *         off-screen arrival, or deferred rendering while viewing history
      */
-    void add_message(const ::LXMF::LXMessage& message, bool outgoing);
+    bool add_message(const ::LXMF::LXMessage& message, bool outgoing);
+
+    // True when every requested row in the current newest page has rendered.
+    bool newestPageRendered() const { return _window.isNewestPageRendered(); }
 
     /**
      * Clear the composer text input and refocus it. Called from the main
@@ -180,6 +188,11 @@ public:
     void set_call_callback(CallCallback callback);
     void set_location_callback(LocationCallback callback);
 
+    // Queue a mark-read after a user-driven scroll or a verified deferred
+    // cold-open completion shows a complete newest page. UIManager owns the
+    // route/peer check and the existing queue.
+    void set_mark_read_callback(MarkReadCallback callback);
+
     /**
      * Show the screen
      */
@@ -209,7 +222,7 @@ private:
 
     RNS::Bytes _peer_hash;
     ::LXMF::MessageStore* _message_store;
-    std::deque<MessageItem> _messages;
+    Pyxis::Chat::ChatWindow<MessageItem, lv_obj_t*> _window;
 
     // Composer text captured when a send was accepted into the main-loop
     // mailbox. apply_outbound_result() only clears the composer when a
@@ -222,9 +235,6 @@ private:
     // as the mailbox publish, so the main loop can never observe the
     // mailbox entry before the marker is set.
     std::string _pending_submitted_text;
-
-    // Map message hash to bubble row for targeted updates
-    std::map<RNS::Bytes, lv_obj_t*> _message_rows;
 
     // Conversation-prepare state (main-loop I/O + LVGL commit). Both fields are
     // only read/written while holding the LVGL lock (load_conversation, the
@@ -244,12 +254,13 @@ private:
     SendMessageCallback _send_message_callback;
     CallCallback _call_callback;
     LocationCallback _location_callback;
+    MarkReadCallback _mark_read_callback;
 
     // UI construction
     void create_header();
     void create_message_list();
     void create_input_area();
-    void create_message_bubble(const MessageItem& item);
+    lv_obj_t* create_message_bubble(const MessageItem& item);
 
     // Event handlers
     static void on_back_clicked(lv_event_t* event);
@@ -267,9 +278,10 @@ private:
     // Copy/paste state
     String _pending_copy_text;
 
-    // Pagination state for infinite scroll
-    std::vector<RNS::Bytes> _all_message_hashes;  // All message hashes in conversation
-    size_t _display_start_idx;                     // Index into _all_message_hashes where display starts
+    // Pagination state for infinite scroll. _window owns only rendered rows;
+    // _all_message_hashes mirrors the storage-backed conversation index and is
+    // bounded by microLXMF's hard-cap retention.
+    std::vector<RNS::Bytes> _all_message_hashes;  // Retained message hashes in conversation
     // refresh() renders only INITIAL_RENDER messages synchronously (fast open);
     // tick_background_fill() then streams the rest of the first page in,
     // BG_FILL_BATCH at a time on the main loop. This keeps the per-step
@@ -277,8 +289,7 @@ private:
     // or trips LVGLLock's 5s timeout (which previously asserted and crashed).
     static constexpr size_t INITIAL_RENDER = 3;     // newest messages shown on open
     static constexpr size_t MESSAGES_PER_PAGE = 10; // full first page (filled in background)
-    static constexpr size_t BG_FILL_BATCH = 2;      // older messages streamed per tick
-    static constexpr size_t MAX_DISPLAYED_MESSAGES = 50;  // Cap to prevent memory exhaustion
+    static constexpr size_t BG_FILL_BATCH = 2;      // messages streamed per tick
     // MessageItem::content is bounded by ChatPreview.h; MessageStore retains
     // the complete text for long-press and Copy.
     bool _loading_more;                            // Prevent concurrent loads
@@ -286,12 +297,23 @@ private:
     // and refresh() may set it while tick_background_fill() (main loop) reads it;
     // writers always set _bg_fill_target BEFORE _bg_fill_active so the target is
     // visible once active is observed true.
-    std::atomic<bool> _bg_fill_active{false};      // streaming the rest of the page in
-    size_t _bg_fill_target = 0;                    // _display_start_idx to fill down to
+    std::atomic<bool> _bg_fill_active{false};      // streaming a page in either direction
+    std::atomic<bool> _bg_fill_reverse{false};     // true: newer page, false: older page
+    size_t _bg_fill_target = 0;                    // start/end boundary to fill to
     // Opening a chat prepends the rest of its first page asynchronously. Keep
     // the viewport pinned to the newest message during only that initial fill;
     // user-triggered pagination at the top must preserve the user's position.
     std::atomic<bool> _keep_bottom_during_background_fill{false};
+    // Owns only the cold-open forward fill. This is not a visibility signal.
+    std::atomic<bool> _resume_newest_forward_fill{false};
+    // A bottom-visible arrival may be acknowledged after its forward fill
+    // completes. The tick rechecks the actual viewport before using the
+    // UIManager callback's route/peer guard.
+    std::atomic<bool> _deferred_newest_read{false};
+    // Conversation opening is acknowledged only after the initial/newest page
+    // has rendered and the viewport is confirmed bottom-visible. Unlike the
+    // live-arrival flag above, this remains pending while metadata is invalid.
+    std::atomic<bool> _initial_read_pending{false};
 
     // Long-press full-message view, deferred to the main loop. The LVGL
     // event handler only records the hash; tick_pending_full_message()
@@ -303,7 +325,9 @@ private:
 
     // Load more messages (infinite scroll + background fill)
     void load_more_messages(size_t batch = MESSAGES_PER_PAGE);
+    void stop_forward_fill();
     void scroll_to_bottom();
+    void queue_initial_read_if_visible();
     static void on_scroll(lv_event_t* event);
 
     // Guards background-fill batches against a peer change or a re-arm

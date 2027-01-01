@@ -26,6 +26,7 @@
 #include <microReticulum/Utilities/OS.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
+#include <Instrumentation/StackTelemetry.h>
 #include "UnknownSourceKeyRequest.h"
 #include <cstring>
 #include <new>
@@ -557,6 +558,15 @@ bool UIManager::init() {
         [this]() { on_back_to_conversation_list(); }
     );
 
+    _chat_screen->set_mark_read_callback(
+        [this](const ReadAcknowledgement& request) {
+            if (_navigation.current() == Route::CHAT &&
+                _current_peer_hash == request.peer_hash && _conversation_list_screen) {
+                _conversation_list_screen->request_mark_read(request);
+            }
+        }
+    );
+
     _chat_screen->set_send_message_callback(
         [this](const String& content) { return on_send_message_from_chat(content); }
     );
@@ -801,8 +811,12 @@ void UIManager::update() {
         // that final index write also carries the warmed previews.
         _conversation_list_screen->flush_pending_index_commit();
         // Commit queued mark-read index writes the same way — the LVGL
-        // click handler only recorded the peer hash.
-        _conversation_list_screen->flush_pending_mark_reads();
+        // callback recorded the peer and rendered message boundary.
+        if (_conversation_list_screen->flush_pending_mark_reads()) {
+            // A list refresh may have run before this deferred commit. Schedule
+            // another so returning to Messages cannot retain the old badge.
+            _pending_conversation_refresh = true;
+        }
     }
 
     // SERVICE ORDER CONTRACT: consume peer consent commands and complete the
@@ -1969,6 +1983,9 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
     // Pre-graft: RNS::Identity::mark_persistent — fork-only. See note above.
     // (void)RNS::Identity::mark_persistent(message.source_hash());
 
+    const bool duplicate_message =
+        _store.get_conversation_info(message.source_hash()).has_message(message.hash());
+
     // Save to store — no LVGL lock; LittleFS GC is allowed to take its
     // time without freezing the UI thread. Do not present an in-memory-only
     // message as durable conversation history.
@@ -1979,25 +1996,34 @@ void UIManager::on_message_received(::LXMF::LXMessage& message) {
         return;
     }
 
+    if (duplicate_message) return;
+
     // Take the LVGL lock now for the UI-touching code below.
     LVGL_LOCK();
 
     // Update UI if we're viewing this conversation
     bool viewing_this_chat = (_navigation.current() == Route::CHAT && _current_peer_hash == message.source_hash());
+    bool rendered_immediately = false;
     if (viewing_this_chat) {
-        _chat_screen->add_message(message, false);
-        // The user is watching this conversation land, so it's read.
-        // Defers the index commit to UIManager::update() like the
-        // click-path badge clear.
-        if (_conversation_list_screen) {
-            _conversation_list_screen->request_mark_read(message.source_hash());
+        // Only an arrival shown at the visible newest/bottom position means
+        // the user is watching this conversation land, so it's read. Off-screen,
+        // deferred, and duplicate arrivals leave the unread state intact. The
+        // index commit is deferred to UIManager::update() like the click-path
+        // badge clear.
+        rendered_immediately = _chat_screen->add_message(message, false);
+        if (rendered_immediately && _chat_screen->newestPageRendered() &&
+            _conversation_list_screen) {
+            _conversation_list_screen->request_mark_read(
+                ReadAcknowledgement{message.source_hash(), message.hash()});
         }
     }
 
-    // Play notification sound if enabled and not viewing this conversation
+    // Play notification sound if enabled and the conversation is hidden or
+    // the arrival could not be rendered immediately.
     if (_settings_screen) {
         const auto& settings = _settings_screen->get_settings();
-        if (settings.notification_sound && !viewing_this_chat) {
+        if (settings.notification_sound &&
+            (!viewing_this_chat || !rendered_immediately)) {
             Notification::tone_play(1000, 100, settings.notification_volume);  // 1kHz beep, 100ms
         }
     }
@@ -2018,9 +2044,13 @@ void UIManager::on_message_delivered(::LXMF::LXMessage& message) {
     INFO(msg.c_str());
 
     LVGL_LOCK();
-    // Update UI if we're viewing this conversation
+    // Update the visible row immediately. A hidden chat retains its prepared
+    // rows after hide(); invalidate them so a same-peer reopen reloads the
+    // DELIVERED metadata even though the conversation hash index is unchanged.
     if (_navigation.current() == Route::CHAT && _current_peer_hash == message.destination_hash()) {
         _chat_screen->update_message_status(message.hash(), true);
+    } else if (_current_peer_hash == message.destination_hash()) {
+        _chat_screen->refresh();
     }
 }
 
@@ -2038,9 +2068,13 @@ void UIManager::on_message_failed(::LXMF::LXMessage& message) {
     }
 
     LVGL_LOCK();
-    // Update UI if we're viewing this conversation
+    // Update the visible row immediately. A hidden chat retains its prepared
+    // rows after hide(); invalidate them so a same-peer reopen reloads the
+    // FAILED metadata even though the conversation hash index is unchanged.
     if (_navigation.current() == Route::CHAT && _current_peer_hash == message.destination_hash()) {
         _chat_screen->update_message_status(message.hash(), false);
+    } else if (_current_peer_hash == message.destination_hash()) {
+        _chat_screen->refresh();
     }
 }
 
@@ -4017,7 +4051,9 @@ static void lxst_breadcrumb(uint8_t step, uint32_t heap) {
     prefs.begin("lxst_dbg", false);
     prefs.putUChar("step", step);
     prefs.putUInt("heap", heap);
-    prefs.putUInt("stack", (unsigned)uxTaskGetStackHighWaterMark(nullptr) * 4);
+    // ESP-IDF returns bytes; a new key keeps old 4x-scaled records identifiable.
+    RNS::Instrumentation::storeStackTelemetry(
+        prefs, nullptr, RNS::Instrumentation::stackHighWaterMarkBytes);
     prefs.end();
 }
 

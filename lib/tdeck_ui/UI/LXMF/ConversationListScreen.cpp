@@ -431,11 +431,9 @@ void ConversationListScreen::refresh() {
     // no new traffic, 750ms coalesced refreshes on an idle link, and
     // the update_status() name-resolution sweep.
     //
-    // (Badge edge case: a clicked row has its badge widget deleted and a
-    // mark-read queued; the mark-read flush runs in UIManager::update()
-    // BEFORE any later refresh takes the lock, so a refresh in that
-    // window sees the data unchanged (badge stays off) and the first
-    // refresh after the flush sees unread==0 and rebuilds correctly.)
+    // Badge edge case: a list refresh can run before a deferred mark-read
+    // flush and see the old unread count. UIManager schedules another refresh
+    // after a committed flush so the badge is rebuilt with unread==0.
     bool changed = (gathered.size() != _conversations.size());
     if (!changed) {
         for (size_t i = 0; i < gathered.size(); ++i) {
@@ -592,49 +590,76 @@ void ConversationListScreen::create_conversation_item(const ConversationItem& it
     _badge_pool.push_back(badge);
 }
 
-void ConversationListScreen::request_mark_read(const Bytes& peer_hash) {
+void ConversationListScreen::request_mark_read(
+    const ReadAcknowledgement& acknowledgement) {
     // Defers the actual store mutation. mark_conversation_read() commits
     // the index to LittleFS, so it runs from UIManager::update() BEFORE
     // the LVGL lock (same pattern as flush_pending_name_writes) — not
     // from this LVGL event callback. The queue itself is shared with the
     // main-loop drain, so take _queue_mutex (brief, no I/O inside). Fail
-    // closed (no enqueue) if the mutex is unavailable.
-    if (!_queue_mutex) {
+    // closed (no enqueue) if the mutex is unavailable or no row was rendered.
+    if (!_queue_mutex || acknowledgement.message_hash.size() == 0) {
         return;
     }
     {
         QueueGuard guard(_queue_mutex);
-        for (const auto& h : _pending_mark_reads) {
-            if (h == peer_hash) return;
+        for (auto& pending : _pending_mark_reads) {
+            if (pending.peer_hash == acknowledgement.peer_hash) {
+                // The latest visible boundary supersedes an older queued one;
+                // otherwise an arrival between requests could suppress it.
+                pending = acknowledgement;
+                return;
+            }
         }
-        _pending_mark_reads.push_back(peer_hash);
+        _pending_mark_reads.push_back(acknowledgement);
     }
 }
 
-void ConversationListScreen::flush_pending_mark_reads() {
+bool ConversationListScreen::flush_pending_mark_reads() {
     // Called from UIManager::update() BEFORE it takes the LVGL lock.
     // mark_conversation_read() hits microStore/LittleFS; the LVGL event
-    // that requested the mark-read only set the flag. Swap the queue
+    // that requested the mark-read only queued a boundary. Swap the queue
     // under _queue_mutex, then do the I/O outside it (a new request
     // arriving during the I/O waits its one drain tick). Fail closed
     // (no draining) if the mutex is unavailable.
-    std::vector<Bytes> batch;
+    std::vector<ReadAcknowledgement> batch;
     {
         if (!_queue_mutex) {
-            return;
+            return false;
         }
         QueueGuard guard(_queue_mutex);
         if (_pending_mark_reads.empty()) {
-            return;
+            return false;
         }
         batch.swap(_pending_mark_reads);
     }
     if (!_message_store) {
-        return;
+        return false;
     }
-    for (const auto& h : batch) {
-        _message_store->mark_conversation_read(h);
+    bool committed = false;
+    for (const auto& request : batch) {
+        const Bytes current_tail =
+            _message_store->get_last_message_hash(request.peer_hash);
+        bool can_commit = read_acknowledgement_is_current(current_tail, request);
+        if (!can_commit) {
+            // An outgoing reply also advances the tail. Inspect every newer
+            // row: only valid outgoing metadata is safe to acknowledge. Any
+            // newer incoming or unreadable row fails closed.
+            const std::vector<Bytes> messages =
+                _message_store->get_messages_for_conversation(request.peer_hash);
+            can_commit = read_acknowledgement_allows_commit(
+                request, messages,
+                [this](const Bytes& hash) {
+                    return _message_store->load_message_metadata(hash);
+                });
+        }
+        if (!can_commit) {
+            continue;
+        }
+        _message_store->mark_conversation_read(request.peer_hash);
+        committed = true;
     }
+    return committed;
 }
 
 void ConversationListScreen::request_drop_message(const Bytes& message_hash) {
@@ -744,23 +769,6 @@ void ConversationListScreen::flush_pending_index_commit() {
         return;
     }
     _message_store->commit_index();
-}
-
-void ConversationListScreen::clear_unread_badge(lv_obj_t* container) {
-    // Remove the unread badge from a rendered conversation row. The badge
-    // is tracked in _badge_pool in lockstep with _conversation_containers,
-    // so locate the row by container and delete its stored badge object.
-    // (LVGL 8.4's lv_obj_t is opaque — no public child iteration — so a
-    // side table is the portable way to reach the badge on click.)
-    for (size_t i = 0; i < _conversation_containers.size(); ++i) {
-        if (_conversation_containers[i] == container) {
-            if (i < _badge_pool.size() && _badge_pool[i]) {
-                lv_obj_del(_badge_pool[i]);
-                _badge_pool[i] = nullptr;
-            }
-            return;
-        }
-    }
 }
 
 void ConversationListScreen::set_conversation_selected_callback(ConversationSelectedCallback callback) {
@@ -1030,11 +1038,9 @@ void ConversationListScreen::on_conversation_clicked(lv_event_t* event) {
     Bytes* peer_hash = (Bytes*)lv_obj_get_user_data(target);
 
     if (peer_hash && screen->_conversation_selected_callback) {
-        // Clear the badge in the UI now; the store commit is deferred to
-        // UIManager::update() (mark_conversation_read() writes the
-        // LittleFS index and must not run under the LVGL lock).
-        screen->clear_unread_badge(target);
-        screen->request_mark_read(*peer_hash);
+        // The chat screen owns the initial read request. It is queued only
+        // after its newest page has rendered and is bottom-visible; opening
+        // must not acknowledge an unreadable or not-yet-rendered tail.
         screen->_conversation_selected_callback(*peer_hash);
     }
 }
