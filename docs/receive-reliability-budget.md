@@ -10,7 +10,7 @@
 
 - **microLXMF `82d2e54d721d9e4ce3ffc0049d9996aa5632390a`**: `src/LXMF/LXMRouter.cpp:1646-1660` registers direct packet/resource callbacks and selects `ACCEPT_ALL`; `on_resource_concluded` at `1663` runs only after RNS has assembled the resource. Propagated sync requests are built at `2160-2240`; `on_message_get_response` and `process_propagated_lxmf` are at `2249-2375`.
 - **microReticulum `9dd3fa664792d23d6941985edc70aea05b77dcbc`**: `src/microReticulum/Link.cpp:1386` is the ordinary no-limit accept; `1404-1410` is the response accept with `pending_request.max_response_size()`; `1430` and `1438` are the `ACCEPT_ALL` accepts. `src/microReticulum/Resource.cpp:63-174` performs admission/allocation; `687` starts assembly; `865` receives parts. `Utilities/SizeLimit.h:8-9` defines zero as unlimited.
-- **NomadNet application trace**: `lib/tdeck_ui/UI/LXMF/NomadNetMailbox.h:15-17` defines 65,536/65,664; `NomadNetPartialController.h:14-16` defines 16,384/16,448; `UIManager.cpp:3584-3625` passes the ordinary/partial limits and `3284-3320` passes the image limit.
+- **NomadNet application trace**: `lib/tdeck_ui/UI/LXMF/NomadNetMailbox.h:15-17` defines 65,536/65,664; `NomadNetPartialController.h:14-16` defines 16,384/16,448; `UIManager.cpp:3645-3657` passes the ordinary/partial limits and `3334-3355` passes the image limit.
 
 ## E upstream change (not integrated into Pyxis pins)
 
