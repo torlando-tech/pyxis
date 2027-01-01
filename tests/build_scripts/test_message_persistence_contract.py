@@ -207,6 +207,21 @@ def test_hidden_delivery_success_invalidates_same_peer_reopen():
     assert hidden_branch in delivered
     assert "_chat_screen->refresh();" in delivered.split(hidden_branch, 1)[1]
 
+def test_failed_delivery_callback_loads_durable_message_before_ui_handler():
+    main = MAIN.read_text()
+    callback = function_body(
+        main,
+        "router->register_failed_callback(",
+        "// Boot profiling complete",
+    )
+
+    load = callback.index("message_store->load_message(msg_hash)")
+    durable_guard = callback.index("if (!full_msg.hash()) return;")
+    propagate = callback.index("ui_manager->on_message_failed(full_msg)")
+    assert "if (!message_store) return;" in callback
+    assert load < durable_guard < propagate
+    assert "update_message_state" not in callback
+
 
 def test_rejected_outgoing_message_keeps_retryable_input():
     chat = CHAT_SCREEN.read_text()
