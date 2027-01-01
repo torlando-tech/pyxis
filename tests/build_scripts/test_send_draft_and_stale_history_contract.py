@@ -94,7 +94,7 @@ def test_send_path_records_submitted_text_in_lock_section():
     assert "send_message(_current_peer_hash, content)" in ui_body
 
 
-def test_same_peer_reopen_checks_live_message_count():
+def test_same_peer_reopen_checks_live_message_index():
     source = chat_source()
     body = function_body(
         source,
@@ -105,9 +105,28 @@ def test_same_peer_reopen_checks_live_message_count():
         "load_conversation() same-peer early-return must compare the store's "
         "live conversation count against the prepared count"
     )
-    assert "get_messages_for_conversation(peer_hash).size()" in body, (
-        "the staleness check must use the in-memory index (no LittleFS)"
+    assert "live_hashes == _all_message_hashes" in body, (
+        "the staleness check must compare complete hashes, including when "
+        "storage retention keeps the live count unchanged"
     )
+    assert "_window.isNewestPageRendered()" in body, (
+        "an incomplete prepared page must be re-gathered on same-peer reopen "
+        "so temporarily unreadable metadata can recover"
+    )
+
+
+def test_peer_change_clears_failed_send_draft():
+    source = chat_source()
+    body = function_body(
+        source,
+        "void ChatScreen::load_conversation(",
+        "void ChatScreen::prepare_conversation()",
+    )
+    assert "const bool peer_changed = _peer_hash != peer_hash;" in body
+    peer_change = body.index("if (peer_changed) {")
+    reset = body[peer_change:body.index("}", peer_change)]
+    assert "_pending_submitted_text.clear();" in reset
+    assert 'lv_textarea_set_text(_text_area, "");' in reset
 
 
 def test_prepared_count_recorded_and_reset():

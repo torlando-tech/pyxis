@@ -2026,7 +2026,7 @@ void setup() {
     // the LXST destination. Earlier boot stages deliberately do not announce.
     announce_reachable_destinations();
 
-    // Register delivered callback to update message status in storage and UI
+    // Register delivery outcome callbacks to update message status in storage and UI
     router->register_delivered_callback([](LXMF::LXMessage& msg) {
         RNS::Bytes msg_hash = msg.hash();
         INFO("Delivery confirmed for message: " + msg_hash.toHex().substr(0, 16) + "...");
@@ -2045,6 +2045,20 @@ void setup() {
         full_msg.state(LXMF::Type::Message::DELIVERED);
         if (ui_manager) {
             ui_manager->on_message_delivered(full_msg);
+        }
+    });
+
+    router->register_failed_callback([](LXMF::LXMessage& msg) {
+        RNS::Bytes msg_hash = msg.hash();
+        INFO("Delivery failed for message: " + msg_hash.toHex().substr(0, 16) + "...");
+        if (!message_store) return;
+
+        // Load the durable chat message first so transient telemetry failures
+        // remain silent. UIManager owns the FAILED state write and UI update.
+        LXMF::LXMessage full_msg = message_store->load_message(msg_hash);
+        if (!full_msg.hash()) return;
+        if (ui_manager) {
+            ui_manager->on_message_failed(full_msg);
         }
     });
 
