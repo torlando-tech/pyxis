@@ -23,6 +23,8 @@ Changed files: `.github/workflows/cmake-single-platform.yml`, `platformio.ini`, 
 
 The final revision adds configurable transfer and decompressed-output limits, rejects oversized resources during admission before part allocation, and bounds BZ2 streaming output. Allocation failures use RAII to clean up the decoder and output buffer; recovery coverage exercises repeated failed attempts followed by a valid delivery. Link and request limits use the smallest applicable nonzero value independently for transfer and decoded sizes, with transport-overhead coverage. It does **not** select a direct-LXMF device cap or update a Pyxis dependency pin: Pyxis remains pinned at `9dd3fa664792d23d6941985edc70aea05b77dcbc`, and dependency integration is a separate change.
 
+Remaining upstream leak: the original decoder workspace leak is resolved. A residual 24-byte allocation leak remains in `Bytes::newData()` until that is fixed. If `reserve()` throws before ownership of the newly allocated vector is established, the allocation is not released.
+
 ## Host and release evidence
 
 - Required pinned receive roundtrip: `PYXIS_RUN_MICROLXMF_NATIVE=1 python3 -m pytest -q tests/reference/test_microlxmf_receive.py` with pristine pinned source overrides: **1 passed, 0 skipped**.
