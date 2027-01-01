@@ -28,6 +28,10 @@ REQUIRED_TEST_JOBS = {
         "tdeck-test",
         "T-Deck test firmware and base memory budget",
     ),
+    "lint": (
+        "lint",
+        "Narrow Python and portable C++ lint gates",
+    ),
 }
 TAG_PATTERN = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?")
 SHA_PATTERN = re.compile(r"[0-9a-fA-F]{40}")

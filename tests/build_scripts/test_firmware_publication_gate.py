@@ -119,6 +119,17 @@ def test_failed_test_workflow_blocks_publication():
         validate(run, successful_jobs())
 
 
+def test_incomplete_lint_job_inventory_blocks_publication():
+    jobs = [
+        job
+        for job in successful_jobs()
+        if job["name"] != "Narrow Python and portable C++ lint gates"
+    ]
+
+    with pytest.raises(gate.PublicationError, match="lint"):
+        validate(successful_run(), jobs)
+
+
 def test_exact_successful_main_run_allows_publication():
     result = validate(successful_run(), successful_jobs())
 

@@ -1,0 +1,3 @@
+# Correctness-oriented pilot; style and readability checks are intentionally off.
+Checks: '-*,clang-analyzer-*,bugprone-*,cert-*,portability-*'
+WarningsAsErrors: '*'
