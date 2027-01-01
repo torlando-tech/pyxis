@@ -1,0 +1,33 @@
+# Keep the initial gate limited to syntax and undefined-name correctness.
+required-version = "0.14.14"
+target-version = "py311"
+extend-exclude = [
+    ".cache/**",
+    ".hermes/**",
+    ".pio/**",
+    ".ruff_cache/**",
+    "build/**",
+    "deps/**",
+    "dist/**",
+    "docs/flasher/firmware/**",
+    "generated/**",
+    "gen/**",
+    "lib/microreticulum-shim/**",
+    "lib/universal_filesystem/**",
+    "lib/webp/**",
+    "third_party/**",
+    "vendor/**",
+]
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]
+
+# These SCons scripts receive both names from the SCons execution environment.
+[lint.per-file-ignores]
+"generate_splash.py" = ["F821"]
+"patch_filestore.py" = ["F821"]
+"patch_littlefs_paths.py" = ["F821"]
+"patch_msgpack.py" = ["F821"]
+"patch_nimble.py" = ["F821"]
+"sync_file_libdeps.py" = ["F821"]
+"version.py" = ["F821"]

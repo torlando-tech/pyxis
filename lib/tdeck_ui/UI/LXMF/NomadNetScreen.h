@@ -126,6 +126,10 @@ public:
     bool directory_visible() const { return _directory_visible.load(std::memory_order_acquire); }
     void show(); void hide();
 private:
+#ifdef PYXIS_TEST_HOOKS
+    // The serial test owner invokes this diagnostic while holding the LVGL lock.
+    friend class UIManager;
+#endif
     struct TableLayoutObservation {
         NomadNet::TableLayoutTier tier = NomadNet::TableLayoutTier::FIT;
         int16_t x = 0;

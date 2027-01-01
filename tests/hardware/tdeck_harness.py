@@ -134,6 +134,31 @@ def _rx_fields(text):
     return fields
 
 
+def _parse_stage_memory(value):
+    if value == "none":
+        return {}
+    samples = {}
+    names = (
+        "ram_free", "ram_largest", "psram_free", "psram_largest",
+        "stack_bytes", "lvgl_stack_bytes",
+    )
+    for item in value.split(";"):
+        stage, separator, raw_values = item.partition(":")
+        if not separator or stage not in RX_STAGE_NAMES or stage in samples:
+            return None
+        values = raw_values.split(",")
+        if len(values) != len(names):
+            return None
+        try:
+            numbers = [int(number, 10) for number in values]
+        except ValueError:
+            return None
+        if any(number < 0 for number in numbers):
+            return None
+        samples[stage] = dict(zip(names, numbers))
+    return samples
+
+
 def parse_rx_record(line):
     """Return a validated RX record, or None for malformed/stale data.
 
@@ -173,7 +198,7 @@ def parse_rx_record(line):
             "content": content, "prefix": raw[:RX_PREFIX_BYTES],
             "byte_length": len(raw), "crc32": None, "request": 0,
             "epoch": 0, "sequence": 0, "stages": frozenset(),
-            "truncated": False,
+            "truncated": False, "stage_memory": {},
         }
 
     required = {
@@ -224,6 +249,9 @@ def parse_rx_record(line):
             name not in RX_STAGE_NAMES for name in stage_names):
         return None
     record["stages"] = frozenset(stage_names)
+    record["stage_memory"] = _parse_stage_memory(fields.get("stage_memory", "none"))
+    if record["stage_memory"] is None:
+        return None
     record["prefix"] = prefix
     record["prefix_hex"] = prefix_hex
 

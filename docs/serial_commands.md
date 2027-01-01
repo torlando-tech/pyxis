@@ -68,7 +68,10 @@ persistence and UI work; `save_ms` and `ui_ms` are elapsed milliseconds for
 their respective stages.
 `ram_free`/`ram_largest` and `psram_free`/`psram_largest` are bytes;
 `stack_bytes` and `lvgl_stack_bytes` are raw ESP-IDF stack high-water-mark
-bytes (not scaled words). `loop` reuses the main-loop step number, and the
+bytes (not scaled words). `stage_memory` retains a bounded sample for each
+observed stage as `stage:ram_free,ram_largest,psram_free,psram_largest,stack_bytes,lvgl_stack_bytes`,
+separated by semicolons; the unqualified memory fields remain the latest
+sample for compatibility. `loop` reuses the main-loop step number, and the
 header carries the boot reset reason and last boot breadcrumb step for panic
 correlation. `T:LOOP` records additionally carry `elapsed_ms` for dispatch.
 
