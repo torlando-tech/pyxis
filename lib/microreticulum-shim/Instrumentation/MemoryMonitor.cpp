@@ -19,6 +19,7 @@
 #include <BytesPool.h>
 
 #include <cstring>
+#include "StackTelemetry.h"
 
 namespace RNS { namespace Instrumentation {
 
@@ -240,30 +241,38 @@ void MemoryMonitor::logTaskStacks() {
         return;
     }
 
+    // ESP-IDF 4.4 on ESP32-S3 returns bytes. Sample each task once so the
+    // compact report and warning use the same reading.
+    StackTelemetrySample samples[MAX_MONITORED_TASKS];
+    for (size_t i = 0; i < _task_count; i++) {
+        samples[i] = sampleStackTelemetry(_task_registry[i].handle,
+                                          stackHighWaterMarkBytes);
+    }
+
     size_t offset = 0;
 
     // Build compact stack report: "task1=Nbytes task2=Nbytes ..."
     offset = snprintf(_stack_buffer, sizeof(_stack_buffer), "[STACK] ");
 
     for (size_t i = 0; i < _task_count && offset < sizeof(_stack_buffer) - 40; i++) {
-        // Get stack high water mark (minimum free stack since task start)
-        // Returns value in words (4 bytes on ESP32)
-        UBaseType_t hwm_words = uxTaskGetStackHighWaterMark(_task_registry[i].handle);
-        uint32_t hwm_bytes = hwm_words * 4;
-
-        offset += snprintf(_stack_buffer + offset, sizeof(_stack_buffer) - offset,
-                           "%s=%u ", _task_registry[i].name, hwm_bytes);
+        int written = formatStackTelemetry(_stack_buffer + offset,
+                                           sizeof(_stack_buffer) - offset,
+                                           _task_registry[i].name, samples[i]);
+        if (written < 0) break;
+        offset += static_cast<size_t>(written);
+        if (offset < sizeof(_stack_buffer) - 1) {
+            _stack_buffer[offset++] = ' ';
+            _stack_buffer[offset] = '\0';
+        }
     }
 
     NOTICE(_stack_buffer);
 
     // Warn about low stack (less than 256 bytes remaining is dangerous)
     for (size_t i = 0; i < _task_count; i++) {
-        UBaseType_t hwm_words = uxTaskGetStackHighWaterMark(_task_registry[i].handle);
-        uint32_t hwm_bytes = hwm_words * 4;
-        if (hwm_bytes < 256) {
+        if (samples[i].low) {
             WARNINGF("[STACK] Task '%s' stack low: %u bytes remaining",
-                     _task_registry[i].name, hwm_bytes);
+                     _task_registry[i].name, samples[i].bytes);
         }
     }
 }

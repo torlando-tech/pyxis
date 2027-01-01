@@ -113,6 +113,7 @@
 // These headers provide no-op macros when their release flags are disabled.
 #include <Instrumentation/MemoryMonitor.h>
 #include <Instrumentation/BootProfiler.h>
+#include <Instrumentation/StackTelemetry.h>
 
 // Firmware version for web flasher detection
 #ifndef FIRMWARE_VERSION
@@ -135,6 +136,11 @@ MessageStore* message_store = nullptr;
 PropagationNodeManager* propagation_manager = nullptr;
 UI::LXMF::UIManager* ui_manager = nullptr;
 bool location_filesystem_available = false;
+
+#ifdef PYXIS_TEST_HOOKS
+static void test_sent_state_update(const RNS::Bytes& hash,
+                                   LXMF::Type::Message::State state);
+#endif
 TCPClientInterface* tcp_interface_impl = nullptr;
 Interface* tcp_interface = nullptr;
 bool tcp_interface_registered = false;
@@ -194,6 +200,7 @@ static esp_reset_reason_t g_boot_reset_reason = ESP_RST_UNKNOWN;
 static uint8_t g_boot_lxst_step = 0;
 static uint32_t g_boot_lxst_heap = 0;
 static uint32_t g_boot_lxst_stack = 0;
+static bool g_boot_lxst_stack_legacy = false;
 
 extern "C" void pyxis_audio_phase(uint32_t phase) {
     g_audio_phase = phase;
@@ -925,9 +932,10 @@ void on_wifi_connected() {
 #endif
         if (g_boot_reset_reason != ESP_RST_POWERON || g_boot_lxst_step > 0 ||
                 g_audio_phase_magic == AUDIO_PHASE_MAGIC) {
-            WARNINGF("BOOT CRASH EVIDENCE: reset=%d lxst_step=%u heap=%u stack=%u audio_phase=%u",
+            const char* stack_label = g_boot_lxst_stack_legacy ? "stack_legacy_4x" : "stack_bytes";
+            WARNINGF("BOOT CRASH EVIDENCE: reset=%d lxst_step=%u heap=%u %s=%u audio_phase=%u",
                      (int)g_boot_reset_reason, (unsigned)g_boot_lxst_step,
-                     (unsigned)g_boot_lxst_heap, (unsigned)g_boot_lxst_stack,
+                     (unsigned)g_boot_lxst_heap, stack_label, (unsigned)g_boot_lxst_stack,
                      g_audio_phase_magic == AUDIO_PHASE_MAGIC ? (unsigned)g_audio_phase : 0U);
             g_audio_phase_magic = 0;
         }
@@ -1848,11 +1856,15 @@ void setup() {
         g_boot_lxst_step = step;
         if (step > 0) {
             uint32_t heap = _dbg.getUInt("heap", 0);
-            uint32_t stack = _dbg.getUInt("stack", 0);
+            const RNS::Instrumentation::StackTelemetryRecord stack_record =
+                RNS::Instrumentation::readStackTelemetry(_dbg);
             g_boot_lxst_heap = heap;
-            g_boot_lxst_stack = stack;
-            char buf[80];
-            snprintf(buf, sizeof(buf), "LXST CRASH: last step=%u heap=%u stack=%u", step, heap, stack);
+            g_boot_lxst_stack = stack_record.bytes;
+            g_boot_lxst_stack_legacy = stack_record.legacy_scaled;
+            char buf[112];
+            const char* stack_label = stack_record.legacy_scaled ? "stack_legacy_4x" : "stack_bytes";
+            snprintf(buf, sizeof(buf), "LXST CRASH: last step=%u heap=%u %s=%u",
+                     step, heap, stack_label, stack_record.bytes);
             WARNING(buf);
         }
         _dbg.end();
@@ -2019,10 +2031,13 @@ void setup() {
     // the LXST destination. Earlier boot stages deliberately do not announce.
     announce_reachable_destinations();
 
-    // Register delivered callback to update message status in storage and UI
+    // Register delivery outcome callbacks to update message status in storage and UI
     router->register_delivered_callback([](LXMF::LXMessage& msg) {
         RNS::Bytes msg_hash = msg.hash();
         INFO("Delivery confirmed for message: " + msg_hash.toHex().substr(0, 16) + "...");
+#ifdef PYXIS_TEST_HOOKS
+        test_sent_state_update(msg_hash, LXMF::Type::Message::DELIVERED);
+#endif
         if (!message_store) return;
 
         // Transient telemetry is deliberately not stored as chat. Check for a
@@ -2038,6 +2053,23 @@ void setup() {
         full_msg.state(LXMF::Type::Message::DELIVERED);
         if (ui_manager) {
             ui_manager->on_message_delivered(full_msg);
+        }
+    });
+
+    router->register_failed_callback([](LXMF::LXMessage& msg) {
+        RNS::Bytes msg_hash = msg.hash();
+        INFO("Delivery failed for message: " + msg_hash.toHex().substr(0, 16) + "...");
+#ifdef PYXIS_TEST_HOOKS
+        test_sent_state_update(msg_hash, LXMF::Type::Message::FAILED);
+#endif
+        if (!message_store) return;
+
+        // Load the durable chat message first so transient telemetry failures
+        // remain silent. UIManager owns the FAILED state write and UI update.
+        LXMF::LXMessage full_msg = message_store->load_message(msg_hash);
+        if (!full_msg.hash()) return;
+        if (ui_manager) {
+            ui_manager->on_message_failed(full_msg);
         }
     });
 
@@ -2097,8 +2129,8 @@ static volatile uint8_t loop_step = 0;
 //   T:SEND <hex_dest> <text...>  — queue an outbound DIRECT LXMessage,
 //                                  print the message hash on success
 //   T:STATE <hex_msg_hash>       — print the LXMessage state if known
-//   T:RX                         — print received-message count then a
-//                                  one-line summary per message
+//   T:RX [request_id]            — print bounded received-message metadata
+//   T:LOOP [request_id]          — print loop timing and memory/stack samples
 //   T:SETPROP <hex> <stamp_cost> — configure outbound propagation node
 //   T:SENDPROP <hex> <text>      — queue an outbound PROPAGATED message
 //   T:SYNCPROP                   — request_messages_from_propagation_node
@@ -2117,50 +2149,363 @@ static RNS::Bytes parse_hex_arg(const String& hex) {
     return b;
 }
 
-// Track sent messages so T:STATE can look them up. Capped circular
-// buffer; oldest entries drop on overflow. Index 0 = most recent.
-struct TestSentEntry { RNS::Bytes hash; LXMF::LXMessage msg; bool in_use = false; };
+// Test payloads are never retained.  Each ring entry owns only a fixed-size
+// sequence/length/CRC32 record and at most 32 bytes of hex prefix.
+static const size_t TEST_PAYLOAD_PREFIX_BYTES = 32;
+struct TestPayloadRecord {
+    uint32_t sequence;
+    uint32_t byte_length;
+    uint32_t crc32;
+    char prefix[TEST_PAYLOAD_PREFIX_BYTES * 2 + 1];
+    bool truncated;
+};
+
+struct TestMemorySample {
+    uint32_t internal_free;
+    uint32_t internal_largest;
+    uint32_t psram_free;
+    uint32_t psram_largest;
+    uint32_t loop_stack_bytes;
+    uint32_t lvgl_stack_bytes;
+};
+
+static uint32_t test_crc32(const uint8_t* data, size_t size) {
+    uint32_t crc = 0xffffffffU;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for (uint8_t bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+        }
+    }
+    return ~crc;
+}
+
+static TestPayloadRecord test_make_payload(uint32_t sequence,
+                                            const RNS::Bytes& content) {
+    TestPayloadRecord record = {};
+    record.sequence = sequence;
+    record.byte_length = static_cast<uint32_t>(content.size());
+    record.crc32 = test_crc32(content.data(), content.size());
+    const size_t prefix_size = content.size() < TEST_PAYLOAD_PREFIX_BYTES
+        ? content.size() : TEST_PAYLOAD_PREFIX_BYTES;
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < prefix_size; ++i) {
+        const uint8_t value = content.data()[i];
+        record.prefix[i * 2] = hex[value >> 4];
+        record.prefix[i * 2 + 1] = hex[value & 0x0fU];
+    }
+    record.prefix[prefix_size * 2] = '\0';
+    record.truncated = content.size() > prefix_size;
+    return record;
+}
+
+static void test_copy_hex(char* destination, size_t destination_size,
+                          const RNS::Bytes& bytes) {
+    const std::string hex = bytes.toHex();
+    snprintf(destination, destination_size, "%s", hex.c_str());
+}
+
+static TestMemorySample test_memory_sample() {
+    TestMemorySample sample = {};
+    sample.internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    sample.internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    sample.psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    sample.psram_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    // K's API returns raw ESP-IDF high-water-mark bytes, not scaled words.
+    sample.loop_stack_bytes = RNS::Instrumentation::stackHighWaterMarkBytes(nullptr);
+    TaskHandle_t lvgl_task = UI::LVGL::LVGLInit::get_task_handle();
+    sample.lvgl_stack_bytes = lvgl_task
+        ? RNS::Instrumentation::stackHighWaterMarkBytes(lvgl_task) : 0;
+    return sample;
+}
+
+// Sent messages retain metadata only; T:STATE remains a bounded lookup.
+struct TestSentEntry {
+    // LXMF message hashes are 32 bytes (64 hex characters plus NUL).
+    char hash[65];
+    TestPayloadRecord payload;
+    LXMF::Type::Message::State state;
+    bool in_use;
+};
 static const size_t TEST_SENT_RING = 16;
 static TestSentEntry test_sent_ring[TEST_SENT_RING];
 static size_t test_sent_head = 0;
+static uint32_t test_sent_sequence = 0;
 static void test_sent_record(const LXMF::LXMessage& msg) {
-    test_sent_ring[test_sent_head].hash = msg.hash();
-    test_sent_ring[test_sent_head].msg = msg;
-    test_sent_ring[test_sent_head].in_use = true;
+    TestSentEntry& entry = test_sent_ring[test_sent_head];
+    entry = TestSentEntry{};
+    entry.in_use = true;
+    entry.state = msg.state();
+    test_copy_hex(entry.hash, sizeof(entry.hash), msg.hash());
+    entry.payload = test_make_payload(++test_sent_sequence, msg.content());
     test_sent_head = (test_sent_head + 1) % TEST_SENT_RING;
 }
-static LXMF::LXMessage* test_sent_find(const RNS::Bytes& hash) {
+static TestSentEntry* test_sent_find(const RNS::Bytes& hash) {
+    const std::string hex = hash.toHex();
     for (size_t i = 0; i < TEST_SENT_RING; ++i) {
-        if (test_sent_ring[i].in_use && test_sent_ring[i].hash == hash) {
-            return &test_sent_ring[i].msg;
+        if (test_sent_ring[i].in_use && hex == test_sent_ring[i].hash) {
+            return &test_sent_ring[i];
         }
     }
     return nullptr;
 }
 
-// Track received messages so T:RX can summarize.
-// test_rx_total: monotonic count of all received messages (what the
-// harness reads as `count=`). test_rx_count: number of entries
-// currently held in the ring (≤ TEST_RX_RING). Splitting these two
-// fixes T:RX silently capping at 32 during long soak runs — the
-// detailed-entry dump is still bounded by ring size, but the count
-// the harness sees keeps climbing.
-struct TestRxEntry { RNS::Bytes source; RNS::Bytes content; bool in_use = false; };
+static void test_sent_state_update(const RNS::Bytes& hash,
+                                   LXMF::Type::Message::State state) {
+    TestSentEntry* entry = test_sent_find(hash);
+    if (entry) {
+        entry->state = state;
+    }
+}
+
+static const size_t TEST_RX_STAGE_COUNT = 8;
+struct TestRxEntry {
+    char source[33];
+    TestPayloadRecord payload;
+    uint32_t epoch;
+    uint8_t stages;
+    uint32_t callback_started_ms;
+    uint32_t callback_elapsed_ms;
+    uint32_t save_elapsed_ms;
+    uint32_t ui_elapsed_ms;
+    uint8_t loop_step;
+    TestMemorySample memory;
+    TestMemorySample stage_memory[TEST_RX_STAGE_COUNT];
+    bool in_use;
+};
 static const size_t TEST_RX_RING = 32;
 static TestRxEntry test_rx_ring[TEST_RX_RING];
+static size_t test_rx_head = 0;
 static size_t test_rx_count = 0;
 static size_t test_rx_total = 0;
+static uint32_t test_epoch = 1;
+static uint32_t test_rx_last_sequence = 0;
 
-// Public wrapper exposed via pyxis_test_hooks.h (global scope, no
-// namespace) so other TUs (eg UIManager.cpp) can record received
-// messages without ADL gymnastics.
+uint32_t pyxis_test_hook_begin_rx(const ::LXMF::LXMessage& msg) {
+    const uint32_t callback_started_ms = millis();
+    const uint32_t sequence = ++test_rx_total;
+    test_rx_last_sequence = sequence;
+    TestRxEntry& entry = test_rx_ring[test_rx_head];
+    entry = TestRxEntry{};
+    entry.in_use = true;
+    entry.epoch = test_epoch;
+    entry.payload = test_make_payload(sequence, msg.content());
+    test_copy_hex(entry.source, sizeof(entry.source), msg.source_hash());
+    entry.stages = static_cast<uint8_t>(1U << PYXIS_TEST_STAGE_CALLBACK_ENTRY);
+    entry.callback_started_ms = callback_started_ms;
+    entry.callback_elapsed_ms = 0;
+    entry.loop_step = loop_step;
+    entry.memory = test_memory_sample();
+    entry.stage_memory[PYXIS_TEST_STAGE_CALLBACK_ENTRY] = entry.memory;
+    test_rx_head = (test_rx_head + 1) % TEST_RX_RING;
+    if (test_rx_count < TEST_RX_RING) ++test_rx_count;
+    return sequence;
+}
+
+static TestRxEntry* test_rx_find(uint32_t sequence) {
+    for (size_t i = 0; i < TEST_RX_RING; ++i) {
+        TestRxEntry& entry = test_rx_ring[i];
+        if (entry.in_use && entry.epoch == test_epoch &&
+                entry.payload.sequence == sequence) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void pyxis_test_hook_end_rx(uint32_t sequence) {
+    TestRxEntry* entry = test_rx_find(sequence);
+    if (!entry) return;
+    entry->callback_elapsed_ms = millis() - entry->callback_started_ms;
+}
+
+void pyxis_test_hook_record_stage(uint32_t sequence, PyxisTestHookStage stage,
+                                  uint32_t elapsed_ms) {
+    TestRxEntry* entry = test_rx_find(sequence);
+    if (!entry) return;
+    if (stage == PYXIS_TEST_STAGE_SAVE_BEGIN) entry->save_elapsed_ms = 0;
+    if (stage == PYXIS_TEST_STAGE_SAVE_END) entry->save_elapsed_ms = elapsed_ms;
+    if (stage == PYXIS_TEST_STAGE_RENDERED) entry->ui_elapsed_ms = elapsed_ms;
+    entry->stages |= static_cast<uint8_t>(1U << static_cast<uint8_t>(stage));
+    entry->loop_step = loop_step;
+    entry->stage_memory[stage] = test_memory_sample();
+    entry->memory = entry->stage_memory[stage];
+}
+
 void pyxis_test_hook_record_rx(const ::LXMF::LXMessage& msg) {
-    test_rx_total++;
-    if (test_rx_count >= TEST_RX_RING) return;
-    test_rx_ring[test_rx_count].source = msg.source_hash();
-    test_rx_ring[test_rx_count].content = msg.content();
-    test_rx_ring[test_rx_count].in_use = true;
-    test_rx_count++;
+    (void)msg;
+    pyxis_test_hook_record_stage(test_rx_last_sequence,
+                                 PYXIS_TEST_STAGE_RECEIVED, 0);
+}
+
+struct TestLoopEntry {
+    uint32_t sequence;
+    uint32_t epoch;
+    uint32_t elapsed_ms;
+    uint8_t step;
+    TestMemorySample memory;
+    bool in_use;
+};
+static const size_t TEST_LOOP_RING = 32;
+static TestLoopEntry test_loop_ring[TEST_LOOP_RING];
+static size_t test_loop_head = 0;
+static size_t test_loop_count = 0;
+static size_t test_loop_total = 0;
+
+void pyxis_test_hook_record_loop(uint8_t step, uint32_t elapsed_ms) {
+    TestLoopEntry& entry = test_loop_ring[test_loop_head];
+    entry = TestLoopEntry{};
+    entry.in_use = true;
+    entry.sequence = ++test_loop_total;
+    entry.epoch = test_epoch;
+    entry.step = step;
+    entry.elapsed_ms = elapsed_ms;
+    entry.memory = test_memory_sample();
+    test_loop_head = (test_loop_head + 1) % TEST_LOOP_RING;
+    if (test_loop_count < TEST_LOOP_RING) ++test_loop_count;
+}
+
+static void test_clear_records() {
+    ++test_epoch;
+    if (test_epoch == 0) test_epoch = 1;
+    for (size_t i = 0; i < TEST_RX_RING; ++i) test_rx_ring[i].in_use = false;
+    for (size_t i = 0; i < TEST_LOOP_RING; ++i) test_loop_ring[i].in_use = false;
+    test_rx_head = test_rx_count = test_rx_total = 0;
+    test_rx_last_sequence = 0;
+    test_loop_head = test_loop_count = test_loop_total = 0;
+}
+
+static const char* const test_stage_names[] = {
+    "callback_entry", "received", "telemetry_only", "save_failed",
+    "saved", "rendered", "save_begin", "save_end",
+};
+static void test_print_stages(uint8_t stages) {
+    bool first = true;
+    for (uint8_t i = 0; i < 8; ++i) {
+        if (!(stages & (1U << i))) continue;
+        if (!first) Serial.print(',');
+        Serial.print(test_stage_names[i]);
+        first = false;
+    }
+    if (first) Serial.print("none");
+}
+
+static void test_print_stage_memory(const TestRxEntry& entry) {
+    Serial.print(" stage_memory=");
+    bool first = true;
+    for (uint8_t i = 0; i < TEST_RX_STAGE_COUNT; ++i) {
+        if (!(entry.stages & (1U << i))) continue;
+        if (!first) Serial.print(';');
+        first = false;
+        const TestMemorySample& sample = entry.stage_memory[i];
+        Serial.print(test_stage_names[i]);
+        Serial.print(':');
+        Serial.print(static_cast<unsigned>(sample.internal_free));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.internal_largest));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.psram_free));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.psram_largest));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.loop_stack_bytes));
+        Serial.print(',');
+        Serial.print(static_cast<unsigned>(sample.lvgl_stack_bytes));
+    }
+    if (first) Serial.print("none");
+}
+
+static void test_print_short_content(const TestPayloadRecord& record) {
+    if (record.truncated || record.byte_length > TEST_PAYLOAD_PREFIX_BYTES) return;
+    uint8_t bytes[TEST_PAYLOAD_PREFIX_BYTES];
+    for (uint32_t i = 0; i < record.byte_length; ++i) {
+        char hex[3] = {record.prefix[i * 2], record.prefix[i * 2 + 1], '\0'};
+        bytes[i] = static_cast<uint8_t>(strtoul(hex, nullptr, 16));
+        if (bytes[i] < 0x20U || bytes[i] > 0x7eU) return;
+    }
+    Serial.print(" content=");
+    Serial.write(bytes, record.byte_length);
+}
+
+static void test_print_header(uint32_t count, uint32_t request) {
+    Serial.print("T:OK count=");
+    Serial.print(static_cast<unsigned>(count));
+    Serial.print(" epoch=");
+    Serial.print(static_cast<unsigned>(test_epoch));
+    Serial.print(" req=");
+    Serial.print(static_cast<unsigned>(request));
+    Serial.print(" boot_reset=");
+    Serial.print(static_cast<unsigned>(g_boot_reset_reason));
+    Serial.print(" boot_step=");
+    Serial.println(static_cast<unsigned>(g_boot_lxst_step));
+}
+
+static void test_print_rx_entry(const TestRxEntry& entry, uint32_t request) {
+    Serial.print("T:RXMSG src=");
+    Serial.print(entry.source);
+    test_print_short_content(entry.payload);
+    Serial.print(" req=");
+    Serial.print(static_cast<unsigned>(request));
+    Serial.print(" epoch=");
+    Serial.print(static_cast<unsigned>(entry.epoch));
+    Serial.print(" seq=");
+    Serial.print(static_cast<unsigned>(entry.payload.sequence));
+    Serial.print(" bytes=");
+    Serial.print(static_cast<unsigned>(entry.payload.byte_length));
+    Serial.print(" crc=");
+    Serial.printf("%08lx", static_cast<unsigned long>(entry.payload.crc32));
+    Serial.print(" prefix=");
+    Serial.print(entry.payload.prefix);
+    Serial.print(" truncated=");
+    Serial.print(entry.payload.truncated ? 1 : 0);
+    Serial.print(" stages=");
+    test_print_stages(entry.stages);
+    Serial.print(" callback_ms=");
+    Serial.print(static_cast<unsigned>(entry.callback_elapsed_ms));
+    Serial.print(" save_ms=");
+    Serial.print(static_cast<unsigned>(entry.save_elapsed_ms));
+    Serial.print(" ui_ms=");
+    Serial.print(static_cast<unsigned>(entry.ui_elapsed_ms));
+    Serial.print(" ram_free=");
+    Serial.print(static_cast<unsigned>(entry.memory.internal_free));
+    Serial.print(" ram_largest=");
+    Serial.print(static_cast<unsigned>(entry.memory.internal_largest));
+    Serial.print(" psram_free=");
+    Serial.print(static_cast<unsigned>(entry.memory.psram_free));
+    Serial.print(" psram_largest=");
+    Serial.print(static_cast<unsigned>(entry.memory.psram_largest));
+    Serial.print(" stack_bytes=");
+    Serial.print(static_cast<unsigned>(entry.memory.loop_stack_bytes));
+    Serial.print(" lvgl_stack_bytes=");
+    Serial.print(static_cast<unsigned>(entry.memory.lvgl_stack_bytes));
+    test_print_stage_memory(entry);
+    Serial.print(" loop=");
+    Serial.println(static_cast<unsigned>(entry.loop_step));
+}
+
+static void test_print_loop_entry(const TestLoopEntry& entry, uint32_t request) {
+    Serial.print("T:LOOP req=");
+    Serial.print(static_cast<unsigned>(request));
+    Serial.print(" epoch=");
+    Serial.print(static_cast<unsigned>(entry.epoch));
+    Serial.print(" seq=");
+    Serial.print(static_cast<unsigned>(entry.sequence));
+    Serial.print(" step=");
+    Serial.print(static_cast<unsigned>(entry.step));
+    Serial.print(" elapsed_ms=");
+    Serial.print(static_cast<unsigned>(entry.elapsed_ms));
+    Serial.print(" ram_free=");
+    Serial.print(static_cast<unsigned>(entry.memory.internal_free));
+    Serial.print(" ram_largest=");
+    Serial.print(static_cast<unsigned>(entry.memory.internal_largest));
+    Serial.print(" psram_free=");
+    Serial.print(static_cast<unsigned>(entry.memory.psram_free));
+    Serial.print(" psram_largest=");
+    Serial.print(static_cast<unsigned>(entry.memory.psram_largest));
+    Serial.print(" stack_bytes=");
+    Serial.print(static_cast<unsigned>(entry.memory.loop_stack_bytes));
+    Serial.print(" lvgl_stack_bytes=");
+    Serial.println(static_cast<unsigned>(entry.memory.lvgl_stack_bytes));
 }
 
 static const char* test_state_name(LXMF::Type::Message::State s) {
@@ -2320,28 +2665,35 @@ static void handle_test_hook_command(const String& line) {
     }
     else if (cmd == "T:STATE") {
         RNS::Bytes hash = parse_hex_arg(args);
-        LXMF::LXMessage* m = test_sent_find(hash);
+        TestSentEntry* m = test_sent_find(hash);
         if (!m) { Serial.println("T:ERR not found"); return; }
-        Serial.println(String("T:OK state=") + test_state_name(m->state()));
+        Serial.println(String("T:OK state=") + test_state_name(m->state));
     }
     else if (cmd == "T:RX") {
-        // count=<total received since boot/clear> — keeps climbing past
-        // TEST_RX_RING. T:RXMSG dump is still capped to ring contents.
-        Serial.print("T:OK count=");
-        Serial.println(String((unsigned)test_rx_total));
+        // count is the total since clear; at most TEST_RX_RING details are
+        // emitted, oldest first.  The request/epoch tags reject stale replies.
+        const uint32_t request = args.length()
+            ? static_cast<uint32_t>(strtoul(args.c_str(), nullptr, 10)) : 0;
+        test_print_header(static_cast<uint32_t>(test_rx_total), request);
         for (size_t i = 0; i < test_rx_count; ++i) {
-            const auto& e = test_rx_ring[i];
-            std::string c((const char*)e.content.data(), e.content.size());
-            Serial.print("T:RXMSG src=");
-            Serial.print(e.source.toHex().c_str());
-            Serial.print(" content=");
-            Serial.println(c.c_str());
+            const size_t index = (test_rx_head + TEST_RX_RING - test_rx_count + i)
+                % TEST_RX_RING;
+            test_print_rx_entry(test_rx_ring[index], request);
         }
     }
     else if (cmd == "T:RXCLR") {
-        test_rx_count = 0;
-        test_rx_total = 0;
+        test_clear_records();
         Serial.println("T:OK cleared");
+    }
+    else if (cmd == "T:LOOP") {
+        const uint32_t request = args.length()
+            ? static_cast<uint32_t>(strtoul(args.c_str(), nullptr, 10)) : 0;
+        test_print_header(static_cast<uint32_t>(test_loop_total), request);
+        for (size_t i = 0; i < test_loop_count; ++i) {
+            const size_t index = (test_loop_head + TEST_LOOP_RING - test_loop_count + i)
+                % TEST_LOOP_RING;
+            test_print_loop_entry(test_loop_ring[index], request);
+        }
     }
     else if (cmd == "T:SETPROP") {
         // T:SETPROP <hex_dest> <stamp_cost> — configure outbound propagation node.
@@ -3040,10 +3392,18 @@ void loop() {
 
     // Process Reticulum
     LOOP_STEP(4);  // reticulum->loop()
+#ifdef PYXIS_TEST_HOOKS
+    const uint32_t test_dispatch_started_ms = millis();
+#endif
     {
         UI::LXMF::RouterLock router_lock;
         if (router_lock.acquired()) reticulum->loop();
     }
+#ifdef PYXIS_TEST_HOOKS
+    // Keep transport-boundary evidence even if the UI callback never runs.
+    // Measure the dispatch itself, rather than time spent earlier in loop().
+    pyxis_test_hook_record_loop(loop_step, millis() - test_dispatch_started_ms);
+#endif
 
     // Best-effort instantaneous RSSI sampling is main-loop owned and enabled
     // only for the dedicated view. The interface skips TX and SPI contention.
@@ -3369,12 +3729,12 @@ void loop() {
         uint32_t min_heap = ESP.getMinFreeHeap();
         uint32_t max_block = ESP.getMaxAllocHeap();
         int32_t delta = (last_free_heap > 0) ? ((int32_t)free_heap - (int32_t)last_free_heap) : 0;
-        UBaseType_t stack_hwm = uxTaskGetStackHighWaterMark(NULL);
+        uint32_t stack_hwm = RNS::Instrumentation::stackHighWaterMarkBytes(nullptr);
 
         {
             char diag[192];
             int n = snprintf(diag, sizeof(diag),
-                "[HEAP] free=%u min=%u max_block=%u delta=%+d stack_hwm=%u step=%u",
+                "[HEAP] free=%u min=%u max_block=%u delta=%+d stack_hwm_bytes=%u step=%u",
                 free_heap, min_heap, max_block, delta, stack_hwm, (unsigned)loop_step);
             Serial.println(diag);
             udp_send(diag, n);
