@@ -57,3 +57,22 @@ def test_opening_defers_read_until_unreadable_newest_page_is_visible():
     )[0]
     assert prepare.index("scroll_to_bottom()") < prepare.index("queue_initial_read_if_visible()")
     assert show.index("scroll_to_bottom()") < show.index("queue_initial_read_if_visible()")
+
+
+def test_only_committed_read_flush_schedules_conversation_refresh():
+    list_header = (UI_DIR / "ConversationListScreen.h").read_text()
+    conversation_list = (UI_DIR / "ConversationListScreen.cpp").read_text()
+    ui = (UI_DIR / "UIManager.cpp").read_text()
+
+    assert "bool flush_pending_mark_reads();" in list_header
+    assert "bool ConversationListScreen::flush_pending_mark_reads()" in conversation_list
+    assert "bool committed = false;" in conversation_list
+    assert "committed = true;" in conversation_list
+    assert "return committed;" in conversation_list
+
+    update = ui.split("void UIManager::update()", 1)[1].split(
+        "void UIManager::hide_all_screens()", 1
+    )[0]
+    assert "if (_conversation_list_screen->flush_pending_mark_reads()) {" in update
+    flush = update.index("_conversation_list_screen->flush_pending_mark_reads()")
+    assert update.index("_pending_conversation_refresh = true;", flush) > flush

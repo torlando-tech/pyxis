@@ -109,6 +109,10 @@ def test_same_peer_reopen_checks_live_message_index():
         "the staleness check must compare complete hashes, including when "
         "storage retention keeps the live count unchanged"
     )
+    assert "_window.isNewestPageRendered()" in body, (
+        "an incomplete prepared page must be re-gathered on same-peer reopen "
+        "so temporarily unreadable metadata can recover"
+    )
 
 
 def test_peer_change_clears_failed_send_draft():

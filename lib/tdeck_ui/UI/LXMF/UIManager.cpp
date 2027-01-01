@@ -811,7 +811,11 @@ void UIManager::update() {
         _conversation_list_screen->flush_pending_index_commit();
         // Commit queued mark-read index writes the same way — the LVGL
         // callback recorded the peer and rendered message boundary.
-        _conversation_list_screen->flush_pending_mark_reads();
+        if (_conversation_list_screen->flush_pending_mark_reads()) {
+            // A list refresh may have run before this deferred commit. Schedule
+            // another so returning to Messages cannot retain the old badge.
+            _pending_conversation_refresh = true;
+        }
     }
 
     // SERVICE ORDER CONTRACT: consume peer consent commands and complete the

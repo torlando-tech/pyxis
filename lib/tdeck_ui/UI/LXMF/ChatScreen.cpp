@@ -186,10 +186,11 @@ void ChatScreen::load_conversation(const Bytes& peer_hash, ::LXMF::MessageStore&
         const std::vector<Bytes> live_hashes =
             store.get_messages_for_conversation(peer_hash);
         if (live_hashes.size() == _prepared_message_count &&
-            live_hashes == _all_message_hashes) {
+            live_hashes == _all_message_hashes &&
+            _window.isNewestPageRendered()) {
             return;
         }
-        INFO("Same-peer re-open: new message(s) since prepare; re-gathering");
+        INFO("Same-peer re-open: incomplete page or new message(s); re-gathering");
         _prepared_message_count = 0;
     }
 

@@ -930,6 +930,15 @@ void unreadableNewestInitialPageIsNotRendered() {
     CHECK(harness.window.at_newest());
     CHECK(harness.window.messages().back().history_index == 98);
     CHECK(!harness.window.isNewestPageRendered());
+
+    // Reopening with unchanged hashes must re-gather instead of returning the
+    // cached incomplete page. Once metadata is readable, retrying the same
+    // requested batch must restore the complete newest-page state.
+    harness.skipped.clear();
+    harness.pushBack(harness.stored[99]);
+    rendered.push_back(harness.stored[99]);
+    harness.window.recordRenderedBatch(hashes, indices, rendered);
+    CHECK(harness.window.isNewestPageRendered());
 }
 
 void coldOpenFillStopsBeforeEvictingWhenWindowFull() {

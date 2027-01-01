@@ -431,11 +431,9 @@ void ConversationListScreen::refresh() {
     // no new traffic, 750ms coalesced refreshes on an idle link, and
     // the update_status() name-resolution sweep.
     //
-    // (Badge edge case: a clicked row has its badge widget deleted and a
-    // mark-read queued; the mark-read flush runs in UIManager::update()
-    // BEFORE any later refresh takes the lock, so a refresh in that
-    // window sees the data unchanged (badge stays off) and the first
-    // refresh after the flush sees unread==0 and rebuilds correctly.)
+    // Badge edge case: a list refresh can run before a deferred mark-read
+    // flush and see the old unread count. UIManager schedules another refresh
+    // after a committed flush so the badge is rebuilt with unread==0.
     bool changed = (gathered.size() != _conversations.size());
     if (!changed) {
         for (size_t i = 0; i < gathered.size(); ++i) {
@@ -617,7 +615,7 @@ void ConversationListScreen::request_mark_read(
     }
 }
 
-void ConversationListScreen::flush_pending_mark_reads() {
+bool ConversationListScreen::flush_pending_mark_reads() {
     // Called from UIManager::update() BEFORE it takes the LVGL lock.
     // mark_conversation_read() hits microStore/LittleFS; the LVGL event
     // that requested the mark-read only queued a boundary. Swap the queue
@@ -627,17 +625,18 @@ void ConversationListScreen::flush_pending_mark_reads() {
     std::vector<ReadAcknowledgement> batch;
     {
         if (!_queue_mutex) {
-            return;
+            return false;
         }
         QueueGuard guard(_queue_mutex);
         if (_pending_mark_reads.empty()) {
-            return;
+            return false;
         }
         batch.swap(_pending_mark_reads);
     }
     if (!_message_store) {
-        return;
+        return false;
     }
+    bool committed = false;
     for (const auto& request : batch) {
         const Bytes current_tail =
             _message_store->get_last_message_hash(request.peer_hash);
@@ -658,7 +657,9 @@ void ConversationListScreen::flush_pending_mark_reads() {
             continue;
         }
         _message_store->mark_conversation_read(request.peer_hash);
+        committed = true;
     }
+    return committed;
 }
 
 void ConversationListScreen::request_drop_message(const Bytes& message_hash) {

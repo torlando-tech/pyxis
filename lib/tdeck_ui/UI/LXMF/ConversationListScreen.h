@@ -113,9 +113,10 @@ public:
 
     /**
      * Commit pending mark-read requests to the store. MUST be called
-     * OUTSIDE the LVGL lock.
+     * OUTSIDE the LVGL lock. Returns true when at least one read commit was
+     * issued, allowing UIManager to schedule a conversation-list refresh.
      */
-    void flush_pending_mark_reads();
+    bool flush_pending_mark_reads();
 
     /**
      * Queue a corrupt/unreadable message for deletion. The actual
